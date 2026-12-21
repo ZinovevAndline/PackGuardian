@@ -32,6 +32,19 @@ public final class PackHttpCheck {
             URI uri = URI.create(security.issue(address, hash, owner, state.transfer));
             var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10));
             var data = HttpResponse.BodyHandlers.ofByteArray();
+            var health = HttpRequest.newBuilder(uri.resolve("/healthz")).timeout(Duration.ofSeconds(5));
+            require(client.send(health.build(), data).statusCode() == 200);
+            require(client.send(health.method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), data).statusCode() == 200);
+            require(client.send(health.uri(uri.resolve("/")).GET().build(), data).statusCode() == 404);
+            var throughProxy = HttpRequest.newBuilder(uri).version(HttpClient.Version.HTTP_1_1)
+                    .timeout(Duration.ofSeconds(5));
+            var empty = HttpRequest.BodyPublishers.ofInputStream(java.io.InputStream::nullInputStream);
+            var proxied = client.send(throughProxy.method("GET", empty).build(), data);
+            require(proxied.statusCode() == 200 && Arrays.equals(zip, proxied.body()));
+            var body = HttpRequest.BodyPublishers.ofInputStream(() -> new java.io.ByteArrayInputStream(new byte[]{1}));
+            require(client.send(throughProxy.method("GET", body).build(), data).statusCode() == 400);
+            require(client.send(throughProxy.method("GET", HttpRequest.BodyPublishers.ofString("x")).build(), data)
+                    .statusCode() == 400);
             var full = client.send(request.build(), data);
             require(full.statusCode() == 200 && Arrays.equals(zip, full.body()));
             require(full.headers().firstValue("Accept-Ranges").orElseThrow().equals("bytes"));
@@ -46,7 +59,7 @@ public final class PackHttpCheck {
             security.revoke(owner);
             require(client.send(request.setHeader("Range", "bytes=1-").build(), data).statusCode() == 404);
             require(!state.loaded());
-            System.out.println("PASS full GET, resume, validator, bounds, revoked token and cache identity");
+            System.out.println("PASS health, empty chunked GET, body rejection, full GET, resume, validator, bounds, revoked token and cache identity");
         } finally {
             Files.delete(file);
             Files.delete(directory);

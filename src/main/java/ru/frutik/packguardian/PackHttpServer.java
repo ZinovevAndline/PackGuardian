@@ -1,6 +1,10 @@
 package ru.frutik.packguardian;
 
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
+import io.netty.handler.codec.ByteToMessageDecoder;
+import io.netty.handler.codec.http.HttpContent;
+import io.netty.handler.codec.http.LastHttpContent;
 import io.netty.channel.*;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
@@ -91,7 +95,7 @@ final class PackHttpServer implements AutoCloseable {
                     .childHandler(new ChannelInitializer<SocketChannel>() {
                         @Override protected void initChannel(SocketChannel channel) {
                             channels.add(channel);
-                            channel.pipeline().addLast(new HttpServerCodec(), new ChunkedWriteHandler(), new Download());
+                            channel.pipeline().addLast(new ProtocolCheck(), new HttpServerCodec(), new ChunkedWriteHandler(), new Download());
                         }
                     }).bind(host, port).awaitUninterruptibly();
             if (!bind.isSuccess()) throw new IOException("Pack HTTP bind failed", bind.cause());
@@ -119,12 +123,38 @@ final class PackHttpServer implements AutoCloseable {
         return path;
     }
 
+    /** Classify proxy protocol mismatches without printing raw headers, paths or TLS data. */
+    private final class ProtocolCheck extends ByteToMessageDecoder {
+        @Override protected void decode(ChannelHandlerContext ctx, ByteBuf input, java.util.List<Object> out) {
+            if (input.readableBytes() < 5) return;
+            int pos = input.readerIndex();
+            String hint = null;
+            if (input.getUnsignedShort(pos) == 0x1603) {
+                hint = "TLS on HTTP port. Set the internal target and health check to HTTP, keep public HTTPS.";
+            } else if (input.getInt(pos) == 0x50524920) {
+                hint = "HTTP/2 preface on HTTP/1.1 port. Use HTTP/1.1 for the internal target.";
+            } else if (input.getInt(pos) == 0x50524f58 || input.getInt(pos) == 0x0d0a0d0a) {
+                hint = "Unexpected connection prefix. Disable PROXY protocol for the HTTP target.";
+            }
+            if (hint == null) {
+                // Removing this decoder forwards the full buffered request to HttpServerCodec.
+                ctx.pipeline().remove(this);
+                return;
+            }
+            InetSocketAddress peer = (InetSocketAddress) ctx.channel().remoteAddress();
+            if (security.allowRemote(peer)) logger.warning("Pack HTTP from " + peer.getAddress().getHostAddress() + " " + hint);
+            input.skipBytes(input.readableBytes());
+            ctx.close();
+        }
+    }
+
     /** One request per connection, including HEAD. All mutable fields belong to its event loop. */
     private final class Download extends SimpleChannelInboundHandler<HttpObject> {
         private PackSecurity.Permit permit;
         private ScheduledFuture<?> deadline;
         private String method = "request", path = "/<unknown>", remote = "unknown", tag = "";
         private boolean handled, writing, finished;
+        private io.netty.handler.codec.http.HttpRequest pending;
         private long size, bytes, offset, start, lastWrite;
         private String stopped;
 
@@ -135,18 +165,43 @@ final class PackHttpServer implements AutoCloseable {
         }
 
         @Override protected void channelRead0(ChannelHandlerContext ctx, HttpObject msg) {
-            if (handled || !(msg instanceof io.netty.handler.codec.http.HttpRequest request)) return;
+            if (handled) return;
+            if (msg instanceof io.netty.handler.codec.http.HttpRequest request) {
+                if (!security.allowRemote((InetSocketAddress) ctx.channel().remoteAddress())) {
+                    reject(ctx, 429, "per-IP request limit reached");
+                    return;
+                }
+                if (pending != null || !request.decoderResult().isSuccess()) {
+                    reject(ctx, 400, "malformed HTTP request headers");
+                    return;
+                }
+                if (HttpUtil.getContentLength(request, 0) != 0) {
+                    reject(ctx, 400, "unexpected Content-Length on pack request");
+                    return;
+                }
+                var encodings = request.headers().getAll(HttpHeaderNames.TRANSFER_ENCODING);
+                if (!encodings.isEmpty() && (encodings.size() != 1 || !"chunked".equalsIgnoreCase(encodings.get(0)))) {
+                    reject(ctx, 400, "unsupported Transfer-Encoding");
+                    return;
+                }
+                pending = request;
+            }
+            // HttpServerCodec emits LastHttpContent even for ordinary bodyless GETs.
+            // A proxy may frame the same empty message with a terminating zero chunk.
+            if (!(msg instanceof HttpContent part)) return;
+            if (pending == null || !part.decoderResult().isSuccess() || part.content().isReadable()) {
+                reject(ctx, 400, "unexpected body or malformed HTTP content");
+                return;
+            }
+            if (!(part instanceof LastHttpContent last)) return;
+            if (!last.trailingHeaders().isEmpty()) {
+                reject(ctx, 400, "unexpected HTTP trailers");
+                return;
+            }
             handled = true;
             ctx.channel().config().setAutoRead(false);
-            if (!security.allowRemote((InetSocketAddress) ctx.channel().remoteAddress())) {
-                respond(ctx, 429, "per-IP request limit reached");
-                return;
-            }
-            if (!request.decoderResult().isSuccess() || HttpUtil.isTransferEncodingChunked(request)
-                    || HttpUtil.getContentLength(request, 0) != 0) {
-                respond(ctx, 400, "invalid request or unexpected body");
-                return;
-            }
+            var request = pending;
+            pending = null;
             boolean get = request.method().equals(io.netty.handler.codec.http.HttpMethod.GET);
             if (!get && !request.method().equals(io.netty.handler.codec.http.HttpMethod.HEAD)) {
                 respond(ctx, 405, "unsupported method");
@@ -160,6 +215,12 @@ final class PackHttpServer implements AutoCloseable {
             String relative = relativePath(raw);
             if (relative == null) {
                 respond(ctx, 404, "outside configured URL path");
+                return;
+            }
+            if (relative.equals("/healthz")) {
+                var response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
+                headers(response, 0);
+                ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
                 return;
             }
             Matcher matcher = (security.enabled() ? PROTECTED_PATH : PUBLIC_PATH).matcher(relative);
@@ -295,6 +356,12 @@ final class PackHttpServer implements AutoCloseable {
                     outcome + " bytes=" + bytes + "/" + (size - offset) + " offset=" + offset
                     + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(now - start)
                     + " writeIdleMs=" + TimeUnit.NANOSECONDS.toMillis(now - lastWrite));
+        }
+
+        private void reject(ChannelHandlerContext ctx, int code, String reason) {
+            handled = true;
+            ctx.channel().config().setAutoRead(false);
+            respond(ctx, code, reason);
         }
 
         private void respond(ChannelHandlerContext ctx, int code, String reason) {
