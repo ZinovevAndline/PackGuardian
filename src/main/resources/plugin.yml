@@ -1,0 +1,19 @@
+name: PackGuardian
+version: '1.2.7'
+main: ru.frutik.packguardian.PackGuardianPlugin
+api-version: '1.21'
+author: Frutik
+description: Single mandatory ModelEngine resource pack with temporary protected download links.
+softdepend: [ModelEngine, Nexo]
+commands:
+  packguardian:
+    description: Control resource pack delivery and rebuilds.
+    usage: /packguardian <status [player]|diagnose|reload|rebuild|send [player|all]>
+    aliases: [pgpack]
+permissions:
+  packguardian.admin:
+    description: Manage resource packs
+    default: op
+  packguardian.bypass:
+    description: Ignore required resource pack (if enabled in configuration)
+    default: false

@@ -1,0 +1,60 @@
+plugins {
+    id 'java'
+}
+
+group = 'ru.frutik'
+version = '1.2.7'
+
+repositories {
+    mavenCentral()
+    maven { url = uri('https://repo.papermc.io/repository/maven-public/') }
+}
+
+dependencies {
+    compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    // Purpur 1.21.11 supplies Netty at runtime. Optionally use its local libraries for offline builds.
+    if (project.hasProperty('nettyDir')) {
+        compileOnly fileTree(dir: project.property('nettyDir'), include: '**/netty-*-4.2.7.Final.jar')
+    } else {
+        compileOnly 'io.netty:netty-codec-http:4.2.7.Final'
+    }
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(21) }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+tasks.jar {
+    archiveBaseName = 'PackGuardian'
+    archiveVersion = project.version
+}
+
+sourceSets {
+    deliveryTest {
+        compileClasspath += sourceSets.main.output
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.compileClasspath
+    }
+}
+
+def deliveryCheck = tasks.register('deliveryCheck', JavaExec) {
+    dependsOn tasks.deliveryTestClasses
+    classpath = sourceSets.deliveryTest.runtimeClasspath
+    mainClass = 'ru.frutik.packguardian.PackDeliveryCheck'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+tasks.check { dependsOn deliveryCheck }
+
+def resourcesCheck = tasks.register('resourcesCheck', JavaExec) {
+    dependsOn tasks.deliveryTestClasses
+    classpath = sourceSets.deliveryTest.runtimeClasspath
+    mainClass = 'ru.frutik.packguardian.PackResourcesCheck'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+tasks.check { dependsOn resourcesCheck }
