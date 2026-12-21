@@ -98,7 +98,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         initTimers();
         restartWeb();
         rebuild(true, false);
-        getLogger().info("PackGuardian 1.2.8 loaded. Source ZIPs/folders -> single pack -> mandatory join prompt.");
+        getLogger().info("PackGuardian " + getPluginMeta().getVersion() + " loaded. Source ZIPs/folders -> single pack -> mandatory join prompt.");
     }
 
     @Override public void onDisable() {
