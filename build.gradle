@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.frutik'
-version = '1.2.8'
+version = '1.2.9'
 
 repositories {
     mavenCentral()
@@ -58,3 +58,11 @@ def resourcesCheck = tasks.register('resourcesCheck', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
 }
 tasks.check { dependsOn resourcesCheck }
+
+def httpCheck = tasks.register('httpCheck', JavaExec) {
+    dependsOn tasks.deliveryTestClasses
+    classpath = sourceSets.deliveryTest.runtimeClasspath
+    mainClass = 'ru.frutik.packguardian.PackHttpCheck'
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+tasks.check { dependsOn httpCheck }

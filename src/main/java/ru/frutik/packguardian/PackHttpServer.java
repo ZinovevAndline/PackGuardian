@@ -16,7 +16,10 @@ import io.netty.handler.codec.http.HttpResponseStatus;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
-import io.netty.handler.codec.http.LastHttpContent;
+import io.netty.handler.codec.http.HttpChunkedInput;
+import io.netty.handler.stream.ChunkedNioFile;
+import io.netty.handler.stream.ChunkedWriteHandler;
+import java.nio.channels.FileChannel;
 import io.netty.util.concurrent.ImmediateEventExecutor;
 
 import java.io.BufferedInputStream;
@@ -50,6 +53,7 @@ import java.util.zip.ZipFile;
 final class PackHttpServer implements AutoCloseable {
     private static final Pattern PUBLIC_PATH = Pattern.compile("^/([a-f0-9]{40})\\.zip$");
     private static final Pattern PROTECTED_PATH = Pattern.compile("^/download/([a-f0-9]{64})/([a-f0-9]{40})\\.zip$");
+    private static final Pattern RESUME = Pattern.compile("bytes=([0-9]{1,18})-");
     private static final int BUFFER_SIZE = 32 * 1024;
 
     record ProbeResult(long bytes, int entries, String sha1) {}
@@ -84,11 +88,10 @@ final class PackHttpServer implements AutoCloseable {
         try {
             ChannelFuture bind = new ServerBootstrap().group(loops).channel(NioServerSocketChannel.class)
                     .option(ChannelOption.SO_BACKLOG, 128)
-                    .childOption(ChannelOption.SO_SNDBUF, 256 * 1024)
                     .childHandler(new ChannelInitializer<SocketChannel>() {
                         @Override protected void initChannel(SocketChannel channel) {
                             channels.add(channel);
-                            channel.pipeline().addLast(new HttpServerCodec(), new Download());
+                            channel.pipeline().addLast(new HttpServerCodec(), new ChunkedWriteHandler(), new Download());
                         }
                     }).bind(host, port).awaitUninterruptibly();
             if (!bind.isSuccess()) throw new IOException("Pack HTTP bind failed", bind.cause());
@@ -99,6 +102,7 @@ final class PackHttpServer implements AutoCloseable {
             throw failure;
         }
     }
+
 
     /** Accepts only simple URL path segments so proxy mount paths cannot introduce ambiguous routing. */
     static String normalizeBasePath(String rawPath) {
@@ -121,7 +125,7 @@ final class PackHttpServer implements AutoCloseable {
         private ScheduledFuture<?> deadline;
         private String method = "request", path = "/<unknown>", remote = "unknown", tag = "";
         private boolean handled, writing, finished;
-        private long size, bytes, start, lastWrite;
+        private long size, bytes, offset, start, lastWrite;
         private String stopped;
 
         @Override public void channelActive(ChannelHandlerContext ctx) {
@@ -190,11 +194,28 @@ final class PackHttpServer implements AutoCloseable {
                 respond(ctx, 500, "generated ZIP is empty or not a regular file");
                 return;
             }
-            var response = get ? new DefaultHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK)
-                    : new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.OK);
-            headers(response, size);
+            String etag = "\"" + hash + "\"";
+            String range = request.headers().get(HttpHeaderNames.RANGE);
+            String validator = request.headers().get(HttpHeaderNames.IF_RANGE);
+            // Only serve an open-ended range. Other range forms fall back to a normal full GET.
+            Matcher resume = RESUME.matcher(range == null ? "" : range);
+            boolean partial = get && resume.matches() && (validator == null || validator.equals(etag));
+            if (partial) {
+                offset = Long.parseLong(resume.group(1));
+                if (offset >= size) {
+                    respond(ctx, 416, "unsatisfiable offset");
+                    return;
+                }
+            }
+            var status = partial ? HttpResponseStatus.PARTIAL_CONTENT : HttpResponseStatus.OK;
+            var response = get ? new DefaultHttpResponse(HttpVersion.HTTP_1_1, status)
+                    : new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, status);
+            headers(response, size - offset);
+            if (partial) response.headers().set(HttpHeaderNames.CONTENT_RANGE,
+                    "bytes " + offset + "-" + (size - 1) + "/" + size);
             response.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/zip")
-                    .set(HttpHeaderNames.ETAG, "\"" + hash + "\"")
+                    .set(HttpHeaderNames.ACCEPT_RANGES, "bytes")
+                    .set(HttpHeaderNames.ETAG, etag)
                     .set(HttpHeaderNames.CONTENT_DISPOSITION, "attachment; filename=pack.zip");
             if (!get) {
                 ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
@@ -202,11 +223,25 @@ final class PackHttpServer implements AutoCloseable {
                 return;
             }
 
+            // Stream bounded chunks under Netty backpressure. Keep Content-Length for vanilla.
+            ChunkedNioFile chunks;
+            try {
+                FileChannel channel = FileChannel.open(file);
+                try {
+                    chunks = new ChunkedNioFile(channel, offset, size - offset, BUFFER_SIZE);
+                } catch (Exception failure) {
+                    channel.close();
+                    throw failure;
+                }
+            } catch (IOException failure) {
+                respond(ctx, 404, "cannot open generated ZIP");
+                return;
+            }
             writing = true;
             start = lastWrite = System.nanoTime();
             deadline.cancel(false);
             deadline = ctx.executor().schedule(() -> checkWriter(ctx), writeIdleNanos, TimeUnit.NANOSECONDS);
-            log(Level.INFO, "START size=" + size);
+            log(Level.INFO, "START size=" + size + " offset=" + offset);
             // Netty streams the file to a nonblocking socket. The progressive promise reports real
             // writes to the local socket, not reads from disk or an estimate of client-side receipt.
             ChannelProgressivePromise progress = ctx.newProgressivePromise();
@@ -215,25 +250,21 @@ final class PackHttpServer implements AutoCloseable {
                     if (sent > bytes && !finished) {
                         bytes = sent;
                         lastWrite = System.nanoTime();
-                        if (permit != null) permit.progress(sent);
+                        if (permit != null) permit.progress(offset + sent);
                     }
                 }
                 @Override public void operationComplete(ChannelProgressiveFuture f) {
-                    if (f.isSuccess()) {
-                        bytes = size;
+                    boolean complete = f.isSuccess() && chunks.progress() == size - offset;
+                    if (complete) {
+                        bytes = size - offset;
                         if (permit != null) permit.progress(size);
-                    } else {
-                        finish(false, f.cause());
-                        ctx.close();
                     }
+                    finish(complete, f.cause());
+                    ctx.close();
                 }
             });
             ctx.write(response).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
-            ctx.write(new DefaultFileRegion(file.toFile(), 0, size), progress);
-            ctx.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT).addListener((ChannelFutureListener) f -> {
-                finish(f.isSuccess() && progress.isSuccess() && bytes == size, f.cause());
-                ctx.close();
-            });
+            ctx.writeAndFlush(new HttpChunkedInput(chunks), progress);
         }
 
         private void checkWriter(ChannelHandlerContext ctx) {
@@ -258,10 +289,10 @@ final class PackHttpServer implements AutoCloseable {
             }
             if (!writing) return;
             long now = System.nanoTime();
-            String outcome = success ? "200" : stopped != null ? stopped
+            String outcome = success ? (offset == 0 ? "200" : "206") : stopped != null ? stopped
                     : errorCode(failure);
             log(success || "REVOKED".equals(stopped) ? Level.INFO : Level.WARNING,
-                    outcome + " bytes=" + bytes + "/" + size
+                    outcome + " bytes=" + bytes + "/" + (size - offset) + " offset=" + offset
                     + " elapsedMs=" + TimeUnit.NANOSECONDS.toMillis(now - start)
                     + " writeIdleMs=" + TimeUnit.NANOSECONDS.toMillis(now - lastWrite));
         }
@@ -269,6 +300,7 @@ final class PackHttpServer implements AutoCloseable {
         private void respond(ChannelHandlerContext ctx, int code, String reason) {
             var response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.valueOf(code));
             headers(response, 0);
+            if (code == 416) response.headers().set(HttpHeaderNames.CONTENT_RANGE, "bytes */" + size);
             if (code == 405) response.headers().set(HttpHeaderNames.ALLOW, "GET, HEAD");
             ctx.writeAndFlush(response).addListener(ChannelFutureListener.CLOSE);
             log(code == 404 && !reason.startsWith("protected") && permit == null ? Level.FINE : Level.WARNING,

@@ -385,7 +385,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             getLogger().warning("Pack is built but hosting.public-url is invalid or HTTP hosting is unavailable.");
             return false;
         }
-        PackDelivery next = new PackDelivery(pack.hash(), pack.bytes(), attempt, security.enabled(), System.nanoTime());
+        PackDelivery next = new PackDelivery(pack.hash(), pack.bytes(), attempt, security.enabled(), System.nanoTime(), previous == null && !force);
         try {
             security.revoke(owner);
             String secured = security.issue(address, pack.hash(), owner, next.transfer);

@@ -75,7 +75,7 @@ final class PackDelivery {
         }
     }
 
-    final UUID id = UUID.randomUUID();
+    final UUID id;
     final String hash;
     final long size;
     final int attempt;
@@ -86,6 +86,14 @@ final class PackDelivery {
     private boolean retryScheduled;
 
     PackDelivery(String hash, long size, int attempt, boolean tracked, long now) {
+        this(hash, size, attempt, tracked, now, attempt == 1);
+    }
+
+    PackDelivery(String hash, long size, int attempt, boolean tracked, long now, boolean initial) {
+        // Minecraft stores downloads under <pack UUID>/<SHA-1>. Only reuse the ID on
+        // a fresh connection. A retry or manual replacement must ignore late status packets.
+        this.id = initial ? UUID.nameUUIDFromBytes(("PackGuardian:" + hash)
+                .getBytes(java.nio.charset.StandardCharsets.US_ASCII)) : UUID.randomUUID();
         this.hash = hash;
         this.size = size;
         this.attempt = attempt;
