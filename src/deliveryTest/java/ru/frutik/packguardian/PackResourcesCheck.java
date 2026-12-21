@@ -108,6 +108,19 @@ public final class PackResourcesCheck {
                 require(entry.getMethod() == ZipEntry.DEFLATED, "expected DEFLATE");
                 require(entry.getCompressedSize() == compressedSize(repeated.getBytes(StandardCharsets.UTF_8)), "expected level 9");
             }
+            var modified = Files.getLastModifiedTime(direct);
+            write(direct, repeated.replace('p', 'q'));
+            Files.setLastModifiedTime(direct, modified);
+            require(!before.equals(PackAssembler.fingerprint(List.of(base))), "same-length replacement missed");
+            Files.copy(Path.of("privileges/Ranks-13.zip"), folder.resolve("Ranks-13.zip"));
+            var ranks = PackAssembler.build(List.of(base), root.resolve("ranks"), 32);
+            require(ranks.privilegesEnabled() && ranks.fonts().contains("assets/minecraft/font/default.json"), "font provenance");
+            try (ZipFile zip = new ZipFile(ranks.file().toFile())) {
+                require(zip.stream().filter(e -> e.getName().startsWith("assets/ranks13/textures/font/")
+                    && e.getName().endsWith(".png")).count() == 26, "rank images");
+            }
+            String output = System.getenv("PACK_TEST_OUTPUT");
+            if (output != null) Files.copy(ranks.file(), Path.of(output), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             write(direct, repeated + "changed");
             require(!before.equals(PackAssembler.fingerprint(List.of(base))), "changes must trigger rebuild");
             PackPrivileges.configure(root, false);

@@ -1,4 +1,10 @@
-# PackGuardian 1.2.7 — Paper/Purpur 1.21.11, Java 21
+# PackGuardian 1.2.8 — Paper/Purpur 1.21.11, Java 21
+
+## Автоматические префиксы ANDLINE
+
+Положите `privileges/Ranks-13.zip` в `plugins/PackGuardian/privileges/` на сервере. При включённом privileges PackGuardian объединит его с основным пакетом. При наличии AndlineAgent 0.1.52 и совместимого сайта обмен начинается после привязки. Без агента раздача работает самостоятельно.
+
+Метод `PackGuardianApi.getActivePackSnapshot()` возвращает активный снимок или null до первой сборки. После публикации изменений Bukkit получает `PackGuardianPackReadyEvent`. Метод `requestSourceCheck()` вызывается на основном потоке, возвращает CompletableFuture и проверяет источники в фоне. Не блокируйте игровой поток ожиданием результата. Проверка не расходует временные ссылки игроков. При конфликте разных default.json проверьте журнал сборки и объедините определения в одном источнике.
 
 ## Тень плашек в TAB и чате
 
@@ -98,7 +104,7 @@ delivery:
 
 ## Сборка
 
-Готовый JAR в `dist/` собран на JDK 21 с Purpur API `1.21.11-R0.1-SNAPSHOT`. Для самостоятельной сборки через Gradle используются Paper API `1.21.11-R0.1-SNAPSHOT` и Netty `4.2.7.Final` (`compileOnly`). Сервер Purpur 1.21.11 предоставляет обе зависимости. Запусти `build.bat` с установленными JDK 21 и Gradle 8.10+. Для сборки с локальными библиотеками Netty можно передать Gradle параметр `-PnettyDir=путь_к_серверу/libraries/io/netty`. В сборку включена проверка таймеров `deliveryCheck`.
+JAR 1.2.8 в `dist/` собран на JDK 21 с Paper API `1.21.11-R0.1-SNAPSHOT`. Для самостоятельной сборки через Gradle используются Paper API `1.21.11-R0.1-SNAPSHOT` и Netty `4.2.7.Final` (`compileOnly`). Сервер Purpur 1.21.11 предоставляет обе зависимости. Запусти `build.bat` с установленными JDK 21 и Gradle 8.10+. Для сборки с локальными библиотеками Netty можно передать Gradle параметр `-PnettyDir=путь_к_серверу/libraries/io/netty`. В сборку включена проверка таймеров `deliveryCheck`.
 
 ## Установка
 

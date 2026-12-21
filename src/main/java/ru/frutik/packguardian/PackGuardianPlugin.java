@@ -28,7 +28,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 
-public final class PackGuardianPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
+public final class PackGuardianPlugin extends JavaPlugin implements PackGuardianApi, Listener, CommandExecutor, TabCompleter {
     private record Pack(Path path, String hash, long bytes, int files) {}
     private record Hosting(boolean enabled, String bind, int port, String base, PackSecurity.Settings security, int writeIdle) {}
     private Hosting hosting;
@@ -43,6 +43,27 @@ public final class PackGuardianPlugin extends JavaPlugin implements Listener, Co
     private final AtomicBoolean building = new AtomicBoolean(false);
     private final MiniMessage mini = MiniMessage.miniMessage();
     private volatile Pack current;
+    private final String bootId = UUID.randomUUID().toString();
+    private long revision;
+    private volatile Snapshot snapshot;
+    private CompletableFuture<Snapshot> pendingCheck;
+
+    @Override public Snapshot getActivePackSnapshot() { return snapshot; }
+
+    @Override public CompletableFuture<Snapshot> requestSourceCheck() {
+        if (pendingCheck == null || pendingCheck.isDone()) {
+            pendingCheck = new CompletableFuture<>();
+            startCheck(pendingCheck);
+        }
+        return pendingCheck;
+    }
+
+    private void startCheck(CompletableFuture<Snapshot> check) {
+        if (!active || check.isDone()) { check.cancel(false); return; }
+        if (!rebuild(false, false, check))
+            Bukkit.getScheduler().runTaskLater(this, () -> startCheck(check), 5L);
+    }
+
     private volatile String fingerprint;
     private volatile PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.EMPTY;
     private volatile boolean hideBadgeShadow = true;
@@ -77,7 +98,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements Listener, Co
         initTimers();
         restartWeb();
         rebuild(true, false);
-        getLogger().info("PackGuardian 1.2.7 loaded. Source ZIPs/folders -> single pack -> mandatory join prompt.");
+        getLogger().info("PackGuardian 1.2.8 loaded. Source ZIPs/folders -> single pack -> mandatory join prompt.");
     }
 
     @Override public void onDisable() {
@@ -92,6 +113,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements Listener, Co
         joining.clear();
         loadedNotified.clear();
         badgeGlyphs = PackBadgeShadows.EMPTY;
+        if (pendingCheck != null) pendingCheck.cancel(false);
         builder.shutdownNow();
     }
 
@@ -250,6 +272,11 @@ public final class PackGuardianPlugin extends JavaPlugin implements Listener, Co
     /** Async: disk traversal, ZIP assembly, hashing. Sync: Bukkit API and player packet send. */
     private boolean rebuild(boolean forced) { return rebuild(forced, false); }
     private boolean rebuild(boolean forced, boolean sendEvenUnchanged) {
+        return rebuild(forced, sendEvenUnchanged, null);
+    }
+
+    private boolean rebuild(boolean forced, boolean sendEvenUnchanged, CompletableFuture<Snapshot> check) {
+        if (building.get()) return false;
         PackCleaner.configure(this);
         if (!building.compareAndSet(false, true)) return false;
         List<Path> inputs = sources();
@@ -259,8 +286,15 @@ public final class PackGuardianPlugin extends JavaPlugin implements Listener, Co
         builder.execute(() -> {
             try {
                 String newFingerprint = PackAssembler.fingerprint(inputs);
-                if (!forced && newFingerprint.equals(fingerprint)) return;
+                if (!forced && newFingerprint.equals(fingerprint) && snapshot != null
+                        && Files.isRegularFile(current.path())
+                        && (check == null || PackAssembler.sha1(current.path()).equals(current.hash()))) {
+                    if (check != null) check.complete(snapshot);
+                    return;
+                }
                 PackAssembler.Built result = PackAssembler.build(inputs, generated(), limitMb);
+                if (!newFingerprint.equals(PackAssembler.fingerprint(inputs)))
+                    throw new java.io.IOException("Inputs changed during pack assembly");
                 Pack pack = new Pack(result.file(), result.sha1(), result.size(), result.files());
                 for (String missing : result.missing()) getLogger().warning("Source not found: " + missing);
                 PackAssembler.prune(generated(), keep, result.sha1());
@@ -271,12 +305,22 @@ public final class PackGuardianPlugin extends JavaPlugin implements Listener, Co
                     current = pack;
                     badgeGlyphs = result.badgeGlyphs();
                     fingerprint = newFingerprint;
+                    boolean publish = changed || snapshot == null || !snapshot.fonts().equals(result.fonts())
+                            || snapshot.enabled() != result.privilegesEnabled();
+                    if (publish) {
+                        snapshot = new Snapshot(1, bootId, ++revision, pack.hash(), pack.bytes(),
+                                result.fonts(), result.privilegesEnabled(), true);
+                        try { Bukkit.getPluginManager().callEvent(new PackGuardianPackReadyEvent(snapshot)); }
+                        catch (RuntimeException e) { getLogger().log(Level.WARNING, "Pack listener failed", e); }
+                    }
+                    if (check != null) check.complete(snapshot);
                     if (changed) {
                         getLogger().info("Ready: " + pack.files() + " files, " + pack.bytes() + " bytes, SHA1=" + pack.hash());
                     }
                     if (initial || (changed && reSend) || sendEvenUnchanged) sendToAll();
                 });
             } catch (Exception e) {
+                if (check != null) check.completeExceptionally(e);
                 getLogger().severe("Pack build failed: " + e.getMessage());
                 Bukkit.getScheduler().runTask(this, () -> {
                     if (current == null) joining.clear();

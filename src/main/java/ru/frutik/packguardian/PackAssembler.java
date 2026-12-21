@@ -11,7 +11,7 @@ import java.util.zip.*;
 /** Server-side ZIP folder merger. Never loads whole resource packs into Java heap. */
 final class PackAssembler {
     record Built(Path file, String sha1, long size, List<String> missing, int files,
-                 PackBadgeShadows.Glyphs badgeGlyphs) {}
+                 PackBadgeShadows.Glyphs badgeGlyphs, Set<String> fonts, boolean privilegesEnabled) {}
     private static final int MAX_ENTRIES = 50_000;
     private static final long MAX_ENTRY_SIZE = 128L * 1024 * 1024;
     private static final String META = "pack.mcmeta";
@@ -87,11 +87,13 @@ final class PackAssembler {
             }
             String sha1 = sha1(tempZip);
             Path dest = outputDir.resolve(sha1 + ".zip");
-            if (!Files.exists(dest)) {
-                try { Files.move(tempZip, dest, StandardCopyOption.ATOMIC_MOVE); }
-                catch (AtomicMoveNotSupportedException ignored) { Files.move(tempZip, dest); }
+            if (!Files.exists(dest) || !sha1.equals(sha1(dest))) {
+                try { Files.move(tempZip, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+                catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(tempZip, dest, StandardCopyOption.REPLACE_EXISTING);
+                }
             }
-            return new Built(dest, sha1, Files.size(dest), List.copyOf(missing), files.size(), badgeGlyphs);
+            return new Built(dest, sha1, Files.size(dest), List.copyOf(missing), files.size(), badgeGlyphs, Set.copyOf(privilegeFonts), PackPrivileges.enabled());
         } finally {
             Files.deleteIfExists(tempZip);
             deleteTree(work);

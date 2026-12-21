@@ -21,12 +21,16 @@ final class PackPrivileges {
         settings = new Settings(root.toAbsolutePath().normalize().resolve("privileges"), enabled);
     }
 
+    private static Path prepared;
+
     static void prepareFolder() {
         Settings cfg = settings;
-        if (!cfg.enabled) return;
+        // Recreating a lost mount during a periodic check would publish a false empty pack.
+        if (!cfg.enabled || cfg.folder.equals(prepared)) return;
         try {
             if (Files.isSymbolicLink(cfg.folder)) throw new IOException("Symbolic links are not supported");
             Files.createDirectories(cfg.folder);
+            prepared = cfg.folder;
         } catch (IOException e) {
             throw new IllegalStateException("Cannot prepare privileges folder: " + e.getMessage(), e);
         }
@@ -53,15 +57,29 @@ final class PackPrivileges {
         return result;
     }
 
+    static boolean enabled() { return settings.enabled; }
+
     static String fingerprint() throws IOException {
         Settings cfg = settings;
         if (!cfg.enabled) return "disabled";
+        if (!Files.isDirectory(cfg.folder, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Privileges directory unavailable");
         StringBuilder result = new StringBuilder(cfg.folder.toString());
-        try (Stream<Path> paths = Files.exists(cfg.folder) ? Files.walk(cfg.folder) : Stream.empty()) {
+        try (Stream<Path> paths = Files.walk(cfg.folder)) {
             // Walking does not follow links. Reject them before reading any resource.
             for (Path path : paths.sorted().toList()) {
                 if (Files.isSymbolicLink(path)) throw new IOException("Symbolic link in privileges: " + path);
                 BasicFileAttributes attr = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                // Metadata alone misses replacement ZIPs preserving timestamps and lengths.
+                if (attr.isRegularFile()) {
+                    try {
+                        var hash = java.security.MessageDigest.getInstance("SHA-256");
+                        try (var in = new java.security.DigestInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS), hash)) {
+                            in.transferTo(java.io.OutputStream.nullOutputStream());
+                        }
+                        result.append(java.util.HexFormat.of().formatHex(hash.digest()));
+                    } catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
+                }
                 result.append('|').append(cfg.folder.relativize(path)).append(':')
                         .append(attr.size()).append(':').append(attr.lastModifiedTime().toMillis());
             }
