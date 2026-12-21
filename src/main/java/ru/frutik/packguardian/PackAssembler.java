@@ -61,6 +61,7 @@ final class PackAssembler {
             PackItems.apply(work, max, total, entries);
             Set<String> privilegeFonts = PackPrivileges.apply(work, max, total, entries);
             PackBranding.apply(work, settings);
+            PackFormats.apply(work, max, total, entries);
             if (!Files.isRegularFile(work.resolve(META))) {
                 throw new IOException("No pack.mcmeta found. Add a valid pack ZIP (e.g. Nexo/pack/pack.zip) or an unpacked pack folder to pack.sources.");
             }
@@ -93,7 +94,8 @@ final class PackAssembler {
                     Files.move(tempZip, dest, StandardCopyOption.REPLACE_EXISTING);
                 }
             }
-            return new Built(dest, sha1, Files.size(dest), List.copyOf(missing), files.size(), badgeGlyphs, Set.copyOf(privilegeFonts), PackPrivileges.enabled());
+            return new Built(dest, sha1, Files.size(dest), List.copyOf(missing), files.size(), badgeGlyphs,
+                    Set.copyOf(privilegeFonts), PackPrivileges.enabled());
         } finally {
             Files.deleteIfExists(tempZip);
             deleteTree(work);
@@ -146,6 +148,7 @@ final class PackAssembler {
             s.append("\nSOUNDS:").append(PackSounds.fingerprint());
             s.append("\nITEMS:").append(PackItems.fingerprint());
             s.append("\nPRIVILEGES:").append(PackPrivileges.fingerprint());
+            s.append("\nFORMATS:").append(PackFormats.fingerprint());
             return hex(MessageDigest.getInstance("SHA-1").digest(s.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         }
         catch (Exception ex) { throw new IOException("Unable to fingerprint resources: " + ex.getMessage(), ex); }

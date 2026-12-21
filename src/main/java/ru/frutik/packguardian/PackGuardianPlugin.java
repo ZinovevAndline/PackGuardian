@@ -46,11 +46,14 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     private final String bootId = UUID.randomUUID().toString();
     private long revision;
     private volatile Snapshot snapshot;
+    // Accessed on the Bukkit thread.
     private CompletableFuture<Snapshot> pendingCheck;
 
     @Override public Snapshot getActivePackSnapshot() { return snapshot; }
 
     @Override public CompletableFuture<Snapshot> requestSourceCheck() {
+        if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("requestSourceCheck must run on the Bukkit thread");
+        if (!active) return CompletableFuture.failedFuture(new IllegalStateException("PackGuardian is disabled"));
         if (pendingCheck == null || pendingCheck.isDone()) {
             pendingCheck = new CompletableFuture<>();
             startCheck(pendingCheck);
@@ -60,16 +63,18 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
 
     private void startCheck(CompletableFuture<Snapshot> check) {
         if (!active || check.isDone()) { check.cancel(false); return; }
-        if (!rebuild(false, false, check))
-            Bukkit.getScheduler().runTaskLater(this, () -> startCheck(check), 5L);
+        try {
+            if (!rebuild(false, false, check))
+                Bukkit.getScheduler().runTaskLater(this, () -> startCheck(check), 5L);
+        } catch (RuntimeException e) { check.completeExceptionally(e); }
     }
-
     private volatile String fingerprint;
     private volatile PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.EMPTY;
     private volatile boolean hideBadgeShadow = true;
     private volatile Set<String> shadowFonts = Set.of();
     private volatile Set<Integer> shadowPoints = Set.of();
     private PackShadowPackets shadowPackets;
+    private PrivilegeIntegration privilegeIntegration;
     private FileConfiguration messages;
     private PackHttpServer web;
     private PackSecurity security;
@@ -84,6 +89,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         reloadConfig();
         readMessages();
         configureBadgeShadows();
+        privilegeIntegration = new PrivilegeIntegration(this);
+        privilegeIntegration.start();
         Bukkit.getPluginManager().registerEvents(this, this);
         try {
             shadowPackets = new PackShadowPackets(getLogger(), this::formatBadgeShadows);
@@ -103,6 +110,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
 
     @Override public void onDisable() {
         active = false;
+        if (pendingCheck != null) pendingCheck.cancel(false);
+        if (privilegeIntegration != null) privilegeIntegration.stop();
         if (shadowPackets != null) { shadowPackets.close(); shadowPackets = null; }
         if (scanTask != null) scanTask.cancel();
         if (timeoutTask != null) timeoutTask.cancel();
@@ -113,7 +122,6 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         joining.clear();
         loadedNotified.clear();
         badgeGlyphs = PackBadgeShadows.EMPTY;
-        if (pendingCheck != null) pendingCheck.cancel(false);
         builder.shutdownNow();
     }
 
@@ -276,57 +284,74 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     }
 
     private boolean rebuild(boolean forced, boolean sendEvenUnchanged, CompletableFuture<Snapshot> check) {
-        if (building.get()) return false;
-        PackCleaner.configure(this);
         if (!building.compareAndSet(false, true)) return false;
-        List<Path> inputs = sources();
-        int limitMb = getConfig().getInt("pack.max-uncompressed-mb", 512);
-        boolean reSend = getConfig().getBoolean("pack.resend-on-change", true);
-        int keep = getConfig().getInt("pack.keep-generated-versions", 8);
-        builder.execute(() -> {
+        try {
+            PackCleaner.configure(this);
+            List<Path> inputs = sources();
+            int limitMb = getConfig().getInt("pack.max-uncompressed-mb", 512);
+            boolean reSend = getConfig().getBoolean("pack.resend-on-change", true);
+            int keep = getConfig().getInt("pack.keep-generated-versions", 8);
+            builder.execute(() -> {
             try {
                 String newFingerprint = PackAssembler.fingerprint(inputs);
-                if (!forced && newFingerprint.equals(fingerprint) && snapshot != null
-                        && Files.isRegularFile(current.path())
-                        && (check == null || PackAssembler.sha1(current.path()).equals(current.hash()))) {
-                    if (check != null) check.complete(snapshot);
+                Pack existing = current;
+                if (!forced && newFingerprint.equals(fingerprint) && snapshot != null && existing != null
+                        && Files.isRegularFile(existing.path())
+                        && (check == null || PackAssembler.sha1(existing.path()).equals(existing.hash()))) {
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        try {
+                            if (check != null) {
+                                if (active) check.complete(snapshot); else check.cancel(false);
+                            }
+                        } finally { building.set(false); }
+                    });
                     return;
                 }
                 PackAssembler.Built result = PackAssembler.build(inputs, generated(), limitMb);
                 if (!newFingerprint.equals(PackAssembler.fingerprint(inputs)))
-                    throw new java.io.IOException("Inputs changed during pack assembly");
+                    throw new java.io.IOException("Inputs changed during pack assembly; the active pack was retained");
+                if (!result.missing().isEmpty() && existing != null)
+                    throw new java.io.IOException("Pack sources unavailable; the active pack was retained: " + result.missing());
                 Pack pack = new Pack(result.file(), result.sha1(), result.size(), result.files());
                 for (String missing : result.missing()) getLogger().warning("Source not found: " + missing);
-                PackAssembler.prune(generated(), keep, result.sha1());
                 Bukkit.getScheduler().runTask(this, () -> {
-                    if (!active) return;
+                    try {
+                    if (!active) { if (check != null) check.cancel(false); return; }
                     boolean initial = current == null;
                     boolean changed = initial || !current.hash().equals(pack.hash());
                     current = pack;
                     badgeGlyphs = result.badgeGlyphs();
                     fingerprint = newFingerprint;
+                    boolean complete = result.missing().isEmpty();
                     boolean publish = changed || snapshot == null || !snapshot.fonts().equals(result.fonts())
-                            || snapshot.enabled() != result.privilegesEnabled();
+                            || snapshot.enabled() != result.privilegesEnabled() || snapshot.complete() != complete;
                     if (publish) {
                         snapshot = new Snapshot(1, bootId, ++revision, pack.hash(), pack.bytes(),
-                                result.fonts(), result.privilegesEnabled(), true);
+                                result.fonts(), result.privilegesEnabled(), complete);
                         try { Bukkit.getPluginManager().callEvent(new PackGuardianPackReadyEvent(snapshot)); }
                         catch (RuntimeException e) { getLogger().log(Level.WARNING, "Pack listener failed", e); }
                     }
                     if (check != null) check.complete(snapshot);
+                    // Pruning must not remove the previously active ZIP before publication.
+                    builder.execute(() -> PackAssembler.prune(generated(), keep, pack.hash()));
                     if (changed) {
                         getLogger().info("Ready: " + pack.files() + " files, " + pack.bytes() + " bytes, SHA1=" + pack.hash());
                     }
                     if (initial || (changed && reSend) || sendEvenUnchanged) sendToAll();
+                    } finally { building.set(false); }
                 });
             } catch (Exception e) {
+                getLogger().log(Level.SEVERE, "Pack build failed; active pack retained: " + e.getMessage(), e);
                 if (check != null) check.completeExceptionally(e);
-                getLogger().severe("Pack build failed: " + e.getMessage());
-                Bukkit.getScheduler().runTask(this, () -> {
-                    if (current == null) joining.clear();
-                });
-            } finally { building.set(false); }
-        });
+                try {
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        try { if (current == null) joining.clear(); }
+                        finally { building.set(false); }
+                    });
+                } catch (RuntimeException disabled) { building.set(false); }
+            }
+            });
+        } catch (RuntimeException e) { building.set(false); throw e; }
         return true;
     }
 
@@ -407,7 +432,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             return false;
         }
         getLogger().info("Pack delivery " + player.getName() + " " + next.describe(System.nanoTime()));
-        tell(player, attempt > 1 ? "retrying" : "sending");
+        if (attempt == 1) tell(player, "sending");
+        else if (getConfig().getBoolean("delivery.notify-retries", false)) tell(player, "retrying");
         return true;
     }
 
@@ -465,7 +491,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onShadowQuit(PlayerQuitEvent event) {
-        if (shadowPackets != null) shadowPackets.detach(event.getPlayer().getUniqueId());
+        if (shadowPackets != null) shadowPackets.detach(event.getPlayer());
     }
 
     @EventHandler public void onStatus(PlayerResourcePackStatusEvent event) {
@@ -495,8 +521,9 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                 if (getConfig().getBoolean("delivery.kick-on-decline", true)) player.kick(message("kick-declined"));
             }
             case FAILED_DOWNLOAD, FAILED_RELOAD, INVALID_URL -> {
-                if (event.getStatus() == PlayerResourcePackStatusEvent.Status.FAILED_DOWNLOAD
-                        && retry(player, state, "FAILED_DOWNLOAD")) return;
+                if (event.getStatus() == PlayerResourcePackStatusEvent.Status.FAILED_DOWNLOAD) {
+                    if (state.retryPending() || retry(player, state, "FAILED_DOWNLOAD")) return;
+                }
                 String reason = switch (event.getStatus()) {
                     case FAILED_DOWNLOAD -> "Check the HTTP route and client log.";
                     case FAILED_RELOAD -> "Check pack.mcmeta, assets and client log.";
@@ -513,12 +540,15 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     private boolean retry(Player player, PackDelivery state, String reason) {
         if (!state.scheduleRetry(delivery)) return false;
         UUID owner = player.getUniqueId();
-        security.revoke(owner);
         getLogger().warning("Pack delivery " + player.getName() + " " + reason + " " + state.describe(System.nanoTime()));
-        // Keep the player gated during backoff. An old callback must not affect a new login or a manual send.
+        // Allow late client acknowledgements and a recovering HTTP transfer during backoff.
         Bukkit.getScheduler().runTaskLater(this, () -> {
             if (states.get(owner) != state || !player.isOnline()) return;
             if (bypass(player)) { forget(owner); return; }
+            if (!state.retryPending() || state.loaded() || state.applying()) return;
+            state.cancelRetry();
+            if (!reason.equals("FAILED_DOWNLOAD") && state.transferring()) return;
+            if (!reason.equals("FAILED_DOWNLOAD") && state.check(delivery, System.nanoTime()) != PackDelivery.Action.RETRY) return;
             if (!sendPack(player, state.attempt + 1, true)) {
                 forget(owner);
                 boolean kick = reason.equals("FAILED_DOWNLOAD")
@@ -604,7 +634,14 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                           + ", tab=" + (shadowPackets != null && shadowPackets.tab)
                           + ", packet handler=" + (shadowPackets != null ? "ready" : "unavailable")
                           + ", channels=" + (shadowPackets != null ? shadowPackets.attachedCount() : 0)
+                          + ", tab packets=" + (shadowPackets != null ? shadowPackets.tabPackets() : 0)
+                          + ", rewritten=" + (shadowPackets != null ? shadowPackets.changedTabPackets() : 0)
                           + ", fonts=" + badgeGlyphs.fonts().size() + ", explicit codepoints=" + shadowPoints.size());
+                  sender.sendMessage("§dPrivilege placeholders: §f" + (privilegeIntegration != null && privilegeIntegration.active()
+                          ? "registered" : "unavailable (requires LuckPerms and PlaceholderAPI)"));
+                  sender.sendMessage("§dPack formats: §f" + (getConfig().getBoolean("compatibility.enabled", true)
+                          ? getConfig().getInt("compatibility.min-format", 75) + ".." + getConfig().getInt("compatibility.max-format", Integer.MAX_VALUE)
+                          : "automatic range disabled"));
                 sender.sendMessage("§dHTTP bind: §f" + getConfig().getString("hosting.bind-host", "0.0.0.0") + ":" + getConfig().getInt("hosting.port", 8083));
                 try {
                     URI publicUri = configuredPublicUri();
@@ -650,7 +687,9 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             }
             case "reload" -> {
                 PackSecurity prior = security;
-                updateConfigurations(); reloadConfig(); readMessages(); configureBadgeShadows(); configureShadowPackets(); initTimers(); restartWeb();
+                updateConfigurations(); reloadConfig(); readMessages(); configureBadgeShadows(); configureShadowPackets();
+                if (privilegeIntegration != null) privilegeIntegration.reload();
+                initTimers(); restartWeb();
                 for (Player player : Bukkit.getOnlinePlayers()) {
                     PackDelivery state = states.get(player.getUniqueId());
                     if (state == null || state.loaded()) continue;

@@ -1,0 +1,19 @@
+placeholders:
+  groups:
+    owner: "\uEA10"
+    tech: "\uEA11"
+    helper: "\uEA12"
+    sponsor: "\uEA13"
+    media: "\uEA14"
+    prizrak: "\uEA15"
+    dragon: "\uEA16"
+    skoris: "\uEA17"
+    ande: "\uEA18"
+    lanse: "\uEA19"
+    chorus: "\uEA1A"
+    wizard: "\uEA1B"
+    player: "\uEA1C"
+    builder: "\uEA1D"
+  meta-key: privilege
+  use-prefix: true
+  fallback: ''

@@ -13,6 +13,9 @@ final class PackCleaner {
                 cfg.getString("branding.description", "Ресурспак сервера • модели ModelEngine"),
                 cfg.getInt("branding.resource-pack-format", 75),
                 cfg.getBoolean("branding.create-missing-pack-mcmeta", true));
+        PackFormats.configure(plugin.getDataFolder().toPath(), cfg.getBoolean("compatibility.enabled", true),
+                cfg.getInt("compatibility.min-format", 75), cfg.getInt("compatibility.max-format", Integer.MAX_VALUE));
+        PackFormats.prepareFolder();
         PackSounds.configure(
                 plugin.getDataFolder().toPath(),
                 cfg.getBoolean("sounds.enabled", true),

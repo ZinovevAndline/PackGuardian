@@ -36,7 +36,12 @@ public final class PackDeliveryCheck {
         require(idle.check(defaults, at(240) - 1) == WAIT, "allow full download window");
         require(idle.check(defaults, at(240)) == RETRY, "one retry on first stall");
         require(idle.scheduleRetry(defaults) && !idle.scheduleRetry(defaults), "single pending retry");
-        require(idle.check(defaults, at(250)) == WAIT && !idle.matches(idle.id), "backoff");
+        require(idle.check(defaults, at(250)) == WAIT && idle.matches(idle.id), "backoff accepts late status");
+        require(idle.advance(DOWNLOADED, at(251)) && !idle.retryPending(), "late download cancels retry");
+        require(idle.advance(LOADED, at(252)) && idle.loaded(), "late success is preserved");
+        var lateSuccess = new PackDelivery("pack", 100, 1, true, 0);
+        require(lateSuccess.scheduleRetry(defaults) && lateSuccess.advance(LOADED, at(241))
+                && !lateSuccess.retryPending(), "direct success cancels retry");
         var retry = new PackDelivery("pack", 100, 2, true, at(242));
         require(!retry.matches(idle.id) && retry.matches(retry.id), "isolate attempts");
         retry.advance(ACCEPTED, at(243));
@@ -74,6 +79,7 @@ public final class PackDeliveryCheck {
         require(partial.check(defaults, at(6)-1) == WAIT, "give client time to reconnect");
         require(partial.check(defaults, at(6)) == RETRY, "partial socket reset");
         partial.transfer.start(at(7));
+        require(partial.transferring(), "recovery is active");
         require(partial.check(defaults, at(8)) == WAIT, "do not interrupt an active recovery");
         partial.transfer.end(false, false, at(9));
         partial.advance(DOWNLOADED, at(10));

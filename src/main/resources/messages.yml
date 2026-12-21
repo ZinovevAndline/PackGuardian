@@ -3,7 +3,8 @@ prefix: '<#E100C3>ᴘᴀᴄᴋ <white>┃ '
 waiting: '{prefix}<white>Подготавливаем ресурспак, загрузка начнётся автоматически.'
 # Leave empty to disable sending a chat notification.
 sending: ''
-retrying: '{prefix}<yellow>Загрузка ресурспака прервалась. Пробуем ещё раз.'
+# Leave empty to keep automatic retries silent.
+retrying: ''
 loaded: '{prefix}<green>Ресурспак успешно загружен! <white>Приятной игры.'
 not-ready: '{prefix}<red>Ресурспак пока недоступен. Сообщите администрации.'
 kick-declined: '<#E100C3><bold>Ресурспак обязателен</bold><newline><white>Ты отказался от загрузки ресурспака.<newline><gray>Разреши ресурспаки сервера и зайди снова.'

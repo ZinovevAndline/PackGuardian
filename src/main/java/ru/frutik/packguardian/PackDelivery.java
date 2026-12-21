@@ -57,6 +57,7 @@ final class PackDelivery {
         }
 
         synchronized boolean writeStalled() { return stalled && open == 0 && !sent; }
+        synchronized boolean inProgress() { return open > 0 && !sent; }
 
         synchronized boolean partialFailure(long size, long now) {
             // Allow a client retry or late DOWNLOADED to arrive before resending a pack.
@@ -107,12 +108,16 @@ final class PackDelivery {
     boolean interrupted(long now) {
         return !applying() && !loaded() && transfer != null && transfer.partialFailure(size, now);
     }
-    boolean matches(UUID packId) { return id.equals(packId) && !loaded() && !retryScheduled; }
+    boolean transferring() { return transfer != null && transfer.inProgress(); }
+    boolean matches(UUID packId) { return id.equals(packId) && !loaded(); }
+    boolean retryPending() { return retryScheduled; }
+    void cancelRetry() { retryScheduled = false; }
 
     boolean advance(Stage next, long now) {
-        if (retryScheduled || next.ordinal() <= stage.ordinal()) return false;
+        if (next.ordinal() <= stage.ordinal()) return false;
         stage = next;
         clientProgress = now;
+        if (applying() || loaded()) cancelRetry();
         return true;
     }
 

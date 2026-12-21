@@ -4,13 +4,17 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelPipeline;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.UnaryOperator;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -25,8 +29,10 @@ final class PackShadowPackets {
     private static final String NMS = "net.minecraft.network.chat.Component";
     private final Logger log;
     private final UnaryOperator<Component> transform;
-    private final Map<UUID, Channel> channels = new ConcurrentHashMap<>();
+    private record Binding(Player player, Channel channel) {}
+    private final Map<UUID, Binding> channels = new ConcurrentHashMap<>();
     private final AtomicLong lastWarning = new AtomicLong();
+    private final LongAdder tabPackets = new LongAdder(), changedTabPackets = new LongAdder();
     private final Access access;
     volatile boolean chat;
     volatile boolean tab;
@@ -45,34 +51,62 @@ final class PackShadowPackets {
             Object connection = access.listenerConnection.get(listener);
             Channel channel = (Channel) access.connectionChannel.get(connection);
             if (channel == null) throw new IllegalStateException("No player channel");
-            channels.put(id, channel);
-            channel.eventLoop().execute(() -> {
-                try {
-                    if (!channel.isActive() || channels.get(id) != channel) return;
-                    if (channel.pipeline().get(HANDLER) != null) return;
-                    if (channel.pipeline().get("packet_handler") == null) {
-                        warn(new IllegalStateException("No packet_handler in player pipeline"));
-                        channels.remove(id, channel);
-                        return;
-                    }
-                    channel.pipeline().addBefore("packet_handler", HANDLER, new ChannelDuplexHandler() {
+            Binding binding = new Binding(player, channel);
+            Binding previous = channels.put(id, binding);
+            if (previous != null && previous.channel != channel) removeHandler(previous.channel);
+            channel.eventLoop().execute(() -> attachOnLoop(id, binding, 0));
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) { warn(e); }
+    }
+
+    private void attachOnLoop(UUID id, Binding binding, int attempt) {
+        Channel channel = binding.channel;
+        if (channels.get(id) != binding) return;
+        if (!channel.isActive()) { channels.remove(id, binding); return; }
+        if (channel.pipeline().get("encoder") == null || channel.pipeline().get("packet_handler") == null) {
+            if (attempt < 10) channel.eventLoop().schedule(() -> attachOnLoop(id, binding, attempt + 1), 100, TimeUnit.MILLISECONDS);
+            else {
+                channels.remove(id, binding);
+                warn(new IllegalStateException("Player pipeline has no encoder or packet_handler"));
+            }
+            return;
+        }
+        try {
+            install(channel.pipeline(), new ChannelDuplexHandler() {
                         @Override public void write(ChannelHandlerContext ctx, Object packet, ChannelPromise promise) throws Exception {
                             Object result = packet;
                             if (chat || tab) {
-                                try { result = rewrite(packet); }
+                                try {
+                                    boolean isTab = tab && (access.tabList.isInstance(packet) || access.playerInfo.isInstance(packet));
+                                    if (isTab) tabPackets.increment();
+                                    result = rewrite(packet);
+                                    if (isTab && result != packet) changedTabPackets.increment();
+                                }
                                 catch (ReflectiveOperationException | RuntimeException | LinkageError e) { warn(e); }
                             }
                             super.write(ctx, result, promise);
                         }
-                    });
-                } catch (RuntimeException e) { channels.remove(id, channel); warn(e); }
             });
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) { warn(e); }
+        } catch (RuntimeException e) { channels.remove(id, binding); warn(e); }
     }
 
-    void detach(UUID id) {
-        Channel channel = channels.remove(id);
-        if (channel == null) return;
+    /** Outbound traversal is reversed. Run after TAB's handler and before packet encoding. */
+    static void install(ChannelPipeline pipeline, ChannelHandler handler) {
+        if (pipeline.get("encoder") == null) throw new IllegalStateException("No packet encoder");
+        List<String> names = pipeline.names();
+        int encoder = names.indexOf("encoder"), current = names.indexOf(HANDLER);
+        if (current == encoder + 1) return;
+        if (current >= 0) pipeline.remove(HANDLER);
+        pipeline.addAfter("encoder", HANDLER, handler);
+    }
+
+    void detach(Player player) {
+        UUID id = player.getUniqueId();
+        Binding binding = channels.get(id);
+        if (binding == null || binding.player != player || !channels.remove(id, binding)) return;
+        removeHandler(binding.channel);
+    }
+
+    private void removeHandler(Channel channel) {
         try {
             channel.eventLoop().execute(() -> {
                 if (channel.pipeline().get(HANDLER) != null) channel.pipeline().remove(HANDLER);
@@ -80,8 +114,10 @@ final class PackShadowPackets {
         } catch (RuntimeException ignored) { /* Channel already closed. */ }
     }
 
-    void close() { for (UUID id : List.copyOf(channels.keySet())) detach(id); }
+    void close() { for (Binding binding : List.copyOf(channels.values())) detach(binding.player); }
     int attachedCount() { return channels.size(); }
+    long tabPackets() { return tabPackets.sum(); }
+    long changedTabPackets() { return changedTabPackets.sum(); }
 
     private void warn(Throwable error) {
         long now = System.currentTimeMillis(), prior = lastWarning.get();
@@ -131,12 +167,15 @@ final class PackShadowPackets {
             return old == next && oldBound == nextBound ? packet : access.disguisedConstructor.newInstance(next, nextBound);
         }
         if (chat && type == access.playerChat) {
-            Object old = access.chatUnsigned.invoke(packet), next = component(old);
+            Object stored = access.chatUnsigned.invoke(packet);
+            Object old = stored instanceof Optional<?> optional ? optional.orElse(null) : stored;
+            Object next = component(old);
             Object oldBound = access.chatBound.invoke(packet), nextBound = bound(oldBound);
             if (old == next && oldBound == nextBound) return packet;
+            Object nextStored = access.optionalChat ? Optional.ofNullable(next) : next;
             return access.chatConstructor.newInstance(access.chatIndex.invoke(packet), access.chatSender.invoke(packet),
                     access.chatMessageIndex.invoke(packet), access.chatSignature.invoke(packet), access.chatBody.invoke(packet),
-                    next, access.chatFilter.invoke(packet), nextBound);
+                    nextStored, access.chatFilter.invoke(packet), nextBound);
         }
         if (tab && type == access.tabList) {
             Object header = access.tabHeader.invoke(packet), footer = access.tabFooter.invoke(packet);
@@ -193,8 +232,9 @@ final class PackShadowPackets {
                 chatIndex = playerChat.getMethod("globalIndex"), chatSender = playerChat.getMethod("sender"),
                 chatMessageIndex = playerChat.getMethod("index"), chatSignature = playerChat.getMethod("signature"),
                 chatBody = playerChat.getMethod("body"), chatFilter = playerChat.getMethod("filterMask");
+        final boolean optionalChat = chatUnsigned.getReturnType() == Optional.class;
         final Constructor<?> chatConstructor = playerChat.getConstructor(int.class, UUID.class, int.class,
-                chatSignature.getReturnType(), chatBody.getReturnType(), nativeText, chatFilter.getReturnType(), bound);
+                chatSignature.getReturnType(), chatBody.getReturnType(), chatUnsigned.getReturnType(), chatFilter.getReturnType(), bound);
         final Method tabHeader = tabList.getMethod("header"), tabFooter = tabList.getMethod("footer");
         final Constructor<?> tabConstructor = tabList.getConstructor(nativeText, nativeText);
         final Method infoActions = playerInfo.getMethod("actions"), infoEntries = playerInfo.getMethod("entries");

@@ -21,9 +21,27 @@ branding:
   icon-file: 'pack.png'
   # Supports & color codes and &#RRGGBB hex colors, e.g. &#E100C3.
   description: '&#E100C3&lAndline &f┃ &7Модели и текстуры сервера'
-  # Minecraft Java 1.21.11 = 75. For 26.2 use 88.
+  # Used only when compatibility.enabled is false and branding is enabled.
   resource-pack-format: 75
   create-missing-pack-mcmeta: true
+
+# Declare the supported Java resource-pack formats in the combined pack.
+compatibility:
+  enabled: true
+  min-format: 75
+  # 97 = Minecraft 26.3. The maximum integer also covers future formats in metadata.
+  # New versions may require updated assets in versions/ overlays.
+  max-format: 2147483647
+
+# PlaceholderAPI integration with LuckPerms.
+placeholders:
+  # Group-specific text for %packguardian_privilege% and named placeholders.
+  # Example: groups: {media: "\uEA14"} enables %packguardian_media%.
+  groups: {}
+  # Used after group overrides, before the LuckPerms prefix.
+  meta-key: 'privilege'
+  use-prefix: true
+  fallback: ''
 
 # Extra sounds: merge sound packs AND auto-register loose .ogg files.
 # Paths are relative to plugins/PackGuardian, not plugins/.
@@ -101,6 +119,8 @@ delivery:
   apply-timeout-seconds: 300
   # Additional attempts after a stall before DOWNLOADED or FAILED_DOWNLOAD. 0 to 3.
   max-retries: 1
+  # Send the retry chat message to players. Automatic retries remain visible in the console.
+  notify-retries: false
   block-until-loaded: true
   # Prevent entity attacks against players until the pack has loaded successfully.
   protect-from-attacks-until-loaded: true

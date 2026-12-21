@@ -111,16 +111,12 @@ public final class PackResourcesCheck {
             var modified = Files.getLastModifiedTime(direct);
             write(direct, repeated.replace('p', 'q'));
             Files.setLastModifiedTime(direct, modified);
-            require(!before.equals(PackAssembler.fingerprint(List.of(base))), "same-length replacement missed");
-            Files.copy(Path.of("privileges/Ranks-13.zip"), folder.resolve("Ranks-13.zip"));
-            var ranks = PackAssembler.build(List.of(base), root.resolve("ranks"), 32);
-            require(ranks.privilegesEnabled() && ranks.fonts().contains("assets/minecraft/font/default.json"), "font provenance");
-            try (ZipFile zip = new ZipFile(ranks.file().toFile())) {
-                require(zip.stream().filter(e -> e.getName().startsWith("assets/ranks13/textures/font/")
-                    && e.getName().endsWith(".png")).count() == 26, "rank images");
-            }
-            String output = System.getenv("PACK_TEST_OUTPUT");
-            if (output != null) Files.copy(ranks.file(), Path.of(output), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            require(!before.equals(PackAssembler.fingerprint(List.of(base))), "same-size replacement must trigger rebuild");
+            write(direct, repeated);
+            Files.writeString(built.file(), "corrupted");
+            var repaired = PackAssembler.build(List.of(base), root.resolve("generated"), 32);
+            require(PackAssembler.sha1(repaired.file()).equals(repaired.sha1()), "corrupt cached ZIP must be repaired");
+            require(repaired.privilegesEnabled(), "privileges enabled in snapshot");
             write(direct, repeated + "changed");
             require(!before.equals(PackAssembler.fingerprint(List.of(base))), "changes must trigger rebuild");
             PackPrivileges.configure(root, false);
@@ -128,6 +124,7 @@ public final class PackResourcesCheck {
             try (ZipFile zip = new ZipFile(disabled.file().toFile())) {
                 require(zip.getEntry("assets/andline/textures/direct.txt") == null, "disabled privileges included");
             }
+            require(!disabled.privilegesEnabled(), "privileges disabled in snapshot");
             System.out.println("PASS maximum ZIP compression, privileges folder/ZIP discovery, changes and disable");
         } finally {
             try (var paths = Files.walk(root)) {

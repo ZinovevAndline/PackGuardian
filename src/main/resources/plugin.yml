@@ -1,10 +1,10 @@
 name: PackGuardian
-version: '1.2.10'
+version: '1.2.11'
 main: ru.frutik.packguardian.PackGuardianPlugin
 api-version: '1.21'
 author: Frutik
 description: Single mandatory ModelEngine resource pack with temporary protected download links.
-softdepend: [ModelEngine, Nexo]
+softdepend: [ModelEngine, Nexo, LuckPerms, PlaceholderAPI]
 commands:
   packguardian:
     description: Control resource pack delivery and rebuilds.
