@@ -75,6 +75,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     private volatile Set<Integer> shadowPoints = Set.of();
     private PackShadowPackets shadowPackets;
     private PrivilegeIntegration privilegeIntegration;
+    private PackLoadingScreen loadingScreen;
     private FileConfiguration messages;
     private PackHttpServer web;
     private PackSecurity security;
@@ -89,6 +90,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         reloadConfig();
         readMessages();
         configureBadgeShadows();
+        loadingScreen = new PackLoadingScreen(this);
+        loadingScreen.reload();
         privilegeIntegration = new PrivilegeIntegration(this);
         privilegeIntegration.start();
         Bukkit.getPluginManager().registerEvents(this, this);
@@ -110,6 +113,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
 
     @Override public void onDisable() {
         active = false;
+        if (loadingScreen != null) loadingScreen.closeAll();
         if (pendingCheck != null) pendingCheck.cancel(false);
         if (privilegeIntegration != null) privilegeIntegration.stop();
         if (shadowPackets != null) { shadowPackets.close(); shadowPackets = null; }
@@ -345,7 +349,12 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                 if (check != null) check.completeExceptionally(e);
                 try {
                     Bukkit.getScheduler().runTask(this, () -> {
-                        try { if (current == null) joining.clear(); }
+                        try {
+                            if (current == null) {
+                                if (loadingScreen != null) loadingScreen.closeAll();
+                                joining.clear();
+                            }
+                        }
                         finally { building.set(false); }
                     });
                 } catch (RuntimeException disabled) { building.set(false); }
@@ -397,7 +406,10 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         if (bypass(player)) { forget(owner); return false; }
         Pack pack = current;
         if (pack == null) {
-            if (!building.get()) joining.remove(owner);
+            if (!building.get()) {
+                joining.remove(owner);
+                if (loadingScreen != null) loadingScreen.close(owner);
+            } else if (loadingScreen != null) loadingScreen.waiting(player);
             tell(player, "waiting");
             return false;
         }
@@ -406,6 +418,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         if (!force && previous != null && previous.hash.equals(pack.hash())) return false;
         String address = url(pack);
         if (address == null) {
+            if (previous == null && loadingScreen != null) loadingScreen.close(owner);
             tell(player, "not-configured");
             getLogger().warning("Pack is built but hosting.public-url is invalid or HTTP hosting is unavailable.");
             return false;
@@ -432,6 +445,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             return false;
         }
         getLogger().info("Pack delivery " + player.getName() + " " + next.describe(System.nanoTime()));
+        if (loadingScreen != null) loadingScreen.update(player, next);
         if (attempt == 1) tell(player, "sending");
         else if (getConfig().getBoolean("delivery.notify-retries", false)) tell(player, "retrying");
         return true;
@@ -442,6 +456,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     }
 
     private void forget(UUID owner) {
+        if (loadingScreen != null) loadingScreen.close(owner);
         states.remove(owner);
         joining.remove(owner);
         if (security != null) security.revoke(owner);
@@ -452,7 +467,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     }
     private boolean pending(Player p) {
         PackDelivery state = states.get(p.getUniqueId());
-        return state != null && !state.loaded() && !bypass(p);
+        return !bypass(p) && (joining.contains(p.getUniqueId()) || state != null && !state.loaded());
     }
     private boolean gated(Player p) {
         return getConfig().getBoolean("delivery.block-until-loaded", true) && pending(p);
@@ -462,6 +477,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         Player player = event.getPlayer();
         if (bypass(player)) return;
         joining.add(player.getUniqueId());
+        if (loadingScreen != null) loadingScreen.waiting(player);
         int delay = Math.max(1, getConfig().getInt("delivery.join-delay-ticks", 20));
         Bukkit.getScheduler().runTaskLater(this, () -> {
             if (player.isOnline() && joining.contains(player.getUniqueId())) sendPack(player);
@@ -507,10 +523,12 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                         ? PackDelivery.Stage.ACCEPTED : PackDelivery.Stage.DOWNLOADED;
                 if (state.advance(stage, now)) {
                     getLogger().info("Pack delivery " + player.getName() + " " + state.describe(now));
+                    if (loadingScreen != null) loadingScreen.update(player, state);
                 }
             }
             case SUCCESSFULLY_LOADED -> {
                 state.advance(PackDelivery.Stage.LOADED, now);
+                if (loadingScreen != null) loadingScreen.close(owner);
                 security.revoke(owner);
                 getLogger().info("Pack delivery " + player.getName() + " SUCCESSFULLY_LOADED " + state.describe(now));
                 if (loadedNotified.add(owner)) tell(player, "loaded");
@@ -565,6 +583,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             PackDelivery st = states.get(owner);
             if (st == null || st.loaded()) continue;
             if (bypass(player)) { forget(owner); continue; }
+            if (loadingScreen != null) loadingScreen.update(player, st);
             long now = System.nanoTime();
             switch (st.check(delivery, now)) {
                 case WAIT -> { }
@@ -688,6 +707,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             case "reload" -> {
                 PackSecurity prior = security;
                 updateConfigurations(); reloadConfig(); readMessages(); configureBadgeShadows(); configureShadowPackets();
+                if (loadingScreen != null) loadingScreen.reload();
                 if (privilegeIntegration != null) privilegeIntegration.reload();
                 initTimers(); restartWeb();
                 for (Player player : Bukkit.getOnlinePlayers()) {

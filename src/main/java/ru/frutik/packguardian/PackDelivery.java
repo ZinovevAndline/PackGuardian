@@ -58,6 +58,7 @@ final class PackDelivery {
 
         synchronized boolean writeStalled() { return stalled && open == 0 && !sent; }
         synchronized boolean inProgress() { return open > 0 && !sent; }
+        synchronized long bytesWritten() { return started ? bytes : -1; }
 
         synchronized boolean partialFailure(long size, long now) {
             // Allow a client retry or late DOWNLOADED to arrive before resending a pack.
@@ -109,6 +110,15 @@ final class PackDelivery {
         return !applying() && !loaded() && transfer != null && transfer.partialFailure(size, now);
     }
     boolean transferring() { return transfer != null && transfer.inProgress(); }
+    // This is the server's HTTP write progress, not the client's application percentage.
+    int sentPercent() {
+        if (applying() || loaded()) return 100;
+        if (transfer == null || size <= 0) return -1;
+        long bytes = transfer.bytesWritten();
+        if (bytes < 0) return -1;
+        return (int) Math.min(100, Math.floor(100.0 * bytes / size));
+    }
+    String windowStage() { return stage.name().toLowerCase(java.util.Locale.ROOT); }
     boolean matches(UUID packId) { return id.equals(packId) && !loaded(); }
     boolean retryPending() { return retryScheduled; }
     void cancelRetry() { retryScheduled = false; }

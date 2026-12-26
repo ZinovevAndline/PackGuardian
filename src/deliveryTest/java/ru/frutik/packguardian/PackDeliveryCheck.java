@@ -19,11 +19,13 @@ public final class PackDeliveryCheck {
         slow.transfer.start(at(400));
         require(slow.check(defaults, at(479)) == WAIT, "GET began");
         slow.transfer.progress(80, at(550));
+        require(slow.sentPercent() == 80 && slow.windowStage().equals("accepted"), "window HTTP progress");
         require(slow.check(defaults, at(640)) == WAIT, "active download");
         slow.transfer.progress(100, at(750));
         slow.transfer.end(true, false, at(751));
         require(!slow.loaded(), "HTTP completion cannot unlock gameplay");
         require(slow.advance(DOWNLOADED, at(770)), "downloaded");
+        require(slow.sentPercent() == 100 && slow.windowStage().equals("downloaded"), "window application stage");
         require(!slow.advance(ACCEPTED, at(810)), "late acceptance");
         require(!slow.advance(DOWNLOADED, at(860)), "duplicate downloaded");
         require(!slow.scheduleRetry(defaults), "do not resend while applying");
@@ -72,6 +74,7 @@ public final class PackDeliveryCheck {
         blocked.transfer.end(false, true, at(69));
         require(blocked.check(defaults, at(70)) == WAIT, "preserve application phase");
         var cached = new PackDelivery("pack", 100, 1, false, 0);
+        require(cached.sentPercent() == -1, "unknown progress without HTTP");
         var partial = new PackDelivery("pack", 100, 1, true, 0);
         partial.transfer.start(at(1));
         partial.transfer.progress(20, at(2));

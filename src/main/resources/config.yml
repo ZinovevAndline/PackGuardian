@@ -127,3 +127,15 @@ delivery:
   block-commands: false
   allowed-commands: ['packguardian', 'pgpack', 'login', 'register', 'l', 'reg']
   allow-bypass-permission: false
+
+# Optional vanilla Minecraft dialog shown after the client accepts the pack.
+loading-screen:
+  enabled: true
+  # File plugins/PackGuardian/windows/<profile>.yml
+  profile: 'loading'
+  # Set false to force the boss bar on networks with unknown client protocols.
+  dialogs: true
+  # Dialogs require Minecraft Java 1.21.6 or newer (protocol 771).
+  minimum-protocol: 771
+  # Minimum time between changed dialog updates.
+  update-seconds: 2
