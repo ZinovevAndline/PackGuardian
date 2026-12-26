@@ -102,6 +102,10 @@ public final class PackResourcesCheck {
             String before = PackAssembler.fingerprint(List.of(base));
             var built = PackAssembler.build(List.of(base), root.resolve("generated"), 32);
             try (ZipFile zip = new ZipFile(built.file().toFile())) {
+                require(zip.getEntry("assets/andline/font/badge_v1.json") != null, "missing personal font");
+                var atlas = javax.imageio.ImageIO.read(zip.getInputStream(zip.getEntry("assets/andline/textures/font/badge_v1_columns.png")));
+                for (int m = 1; m < 256; m++) for (int y = 0; y < 8; y++)
+                    require((atlas.getRGB(m % 16, m / 16 * 8 + y) != 0) == ((m & (128 >> y)) != 0), "column mask");
                 for (String name : List.of("assets/andline/textures/direct.txt", "assets/andline/textures/rank.txt",
                         "assets/andline/textures/vip.txt")) require(zip.getEntry(name) != null, "missing " + name);
                 ZipEntry entry = zip.getEntry("assets/andline/textures/direct.txt");

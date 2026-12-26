@@ -69,6 +69,7 @@ final class PackAssembler {
             if (!Files.isDirectory(work.resolve("assets"))) {
                 throw new IOException("No assets/ directory in merged pack. Check pack.sources.");
             }
+            PersonalFont.install(work);
             PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.read(work, privilegeFonts);
             List<Path> files;
             try (Stream<Path> stream = Files.walk(work)) {
