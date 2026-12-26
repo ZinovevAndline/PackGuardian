@@ -7,15 +7,13 @@ pack:
     - 'ModelEngine/resource pack'
   # ModelEngine variants may output resource pack.zip instead; change the path if needed.
   check-for-changes-seconds: 60
-  resend-on-change: true
-  send-on-reload: true
   max-uncompressed-mb: 512
-  # Keep two old ZIPs briefly to avoid interrupting players already downloading one.
+  # Keep recently generated ZIPs while AndlineAgent uploads them.
   keep-generated-versions: 3
 
 # Resource pack icon and description in the Minecraft resource-pack list.
 # Put your OWN square PNG image at plugins/PackGuardian/pack.png (128x128 recommended).
-# This is NOT the "Accept resource pack" popup; configure that at delivery.prompt.
+# Player delivery is managed exclusively by AndlineBridge.
 branding:
   enabled: true
   icon-file: 'pack.png'
@@ -77,65 +75,3 @@ privileges:
   shadow-fonts: []
   # Optional glyphs used with the default font, e.g. ['U+E001', 'U+E002'].
   shadow-codepoints: []
-
-hosting:
-  enabled: true
-  bind-host: '0.0.0.0'
-  port: 8083
-  # Cancel an HTTP response only after this many seconds with no socket write progress.
-  # This is not a limit on the total download or application time.
-  write-idle-seconds: 30
-  # Local testing (client and server on same PC): 'http://127.0.0.1:8083'
-  # Same LAN, other PC: 'http://192.168.1.100:8083' (use your server's LAN IP).
-  # For internet players use an externally accessible domain/IP and open the port.
-  # Use HTTPS here only if you put an HTTPS reverse proxy in front of this server.
-  public-url: 'http://CHANGE_ME:8083'
-
-# Personal temporary URLs. Disabling this exposes the ZIP by public SHA-1 path.
-security:
-  enabled: true
-  # Allow time for both acceptance and download (recommended >= 2 x timeout-seconds).
-  token-ttl-seconds: 600
-  # Allows client retries / downloads after HEAD checks. Not single-use.
-  max-downloads-per-token: 5
-  max-concurrent-downloads-per-token: 2
-  # Shared IPs / HTTP reverse proxies can share this limit.
-  max-requests-per-ip-per-minute: 240
-  max-active-tokens: 10000
-
-delivery:
-  # Remove previously sent SERVER packs before applying this one.
-  # Does not delete resource packs stored locally on players' computers.
-  clear-other-server-packs: true
-  join-delay-ticks: 20
-  prompt: '<#E100C3><bold>Ресурспак сервера</bold><newline><white>Подтверди загрузку, чтобы видеть модели и текстуры.'
-  required: true
-  kick-on-decline: true
-  kick-on-download-error: true
-  kick-on-timeout: true
-  # Seconds without new progress before a retry or final timeout. Minimum 10.
-  timeout-seconds: 240
-  # Separate time to apply the pack after DOWNLOADED. 0 uses timeout-seconds.
-  apply-timeout-seconds: 300
-  # Additional attempts after a stall before DOWNLOADED or FAILED_DOWNLOAD. 0 to 3.
-  max-retries: 1
-  # Send the retry chat message to players. Automatic retries remain visible in the console.
-  notify-retries: false
-  block-until-loaded: true
-  # Prevent entity attacks against players until the pack has loaded successfully.
-  protect-from-attacks-until-loaded: true
-  block-commands: false
-  allowed-commands: ['packguardian', 'pgpack', 'login', 'register', 'l', 'reg']
-  allow-bypass-permission: false
-
-# Optional vanilla Minecraft dialog shown after the client accepts the pack.
-loading-screen:
-  enabled: true
-  # File plugins/PackGuardian/windows/<profile>.yml
-  profile: 'loading'
-  # Set false to force the boss bar on networks with unknown client protocols.
-  dialogs: true
-  # Dialogs require Minecraft Java 1.21.6 or newer (protocol 771).
-  minimum-protocol: 771
-  # Minimum time between changed dialog updates.
-  update-seconds: 2

@@ -18,5 +18,5 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo [SUCCESS] File: build\libs\PackGuardian-1.2.12.jar
+echo [SUCCESS] File: build\libs\PackGuardian-2.0.0.jar
 pause

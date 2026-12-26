@@ -1,19 +1,16 @@
 name: PackGuardian
-version: '1.2.12'
+version: '2.0.0'
 main: ru.frutik.packguardian.PackGuardianPlugin
 api-version: '1.21'
 author: Frutik
-description: Single mandatory ModelEngine resource pack with temporary protected download links.
+description: Resource pack builder and glyph provider for AndlineAgent.
 softdepend: [ModelEngine, Nexo, LuckPerms, PlaceholderAPI]
 commands:
   packguardian:
-    description: Control resource pack delivery and rebuilds.
-    usage: /packguardian <status [player]|diagnose|reload|rebuild|send [player|all]>
+    description: Control resource pack assembly.
+    usage: /packguardian <status|reload|rebuild>
     aliases: [pgpack]
 permissions:
   packguardian.admin:
     description: Manage resource packs
     default: op
-  packguardian.bypass:
-    description: Ignore required resource pack (if enabled in configuration)
-    default: false

@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.frutik'
-version = '1.2.12'
+version = '2.0.0'
 
 repositories {
     mavenCentral()
@@ -24,7 +24,7 @@ dependencies {
     if (project.hasProperty('nettyDir')) {
         compileOnly fileTree(dir: project.property('nettyDir'), include: '**/netty-*-4.2.7.Final.jar')
     } else {
-        compileOnly 'io.netty:netty-codec-http:4.2.7.Final'
+        compileOnly 'io.netty:netty-transport:4.2.7.Final'
     }
 }
 
@@ -52,14 +52,6 @@ sourceSets {
         runtimeClasspath += sourceSets.main.compileClasspath
     }
 }
-
-def deliveryCheck = tasks.register('deliveryCheck', JavaExec) {
-    dependsOn tasks.deliveryTestClasses
-    classpath = sourceSets.deliveryTest.runtimeClasspath
-    mainClass = 'ru.frutik.packguardian.PackDeliveryCheck'
-    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-}
-tasks.check { dependsOn deliveryCheck }
 
 def resourcesCheck = tasks.register('resourcesCheck', JavaExec) {
     dependsOn tasks.deliveryTestClasses
@@ -92,11 +84,3 @@ def shadowPipelineCheck = tasks.register('shadowPipelineCheck', JavaExec) {
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
 }
 tasks.check { dependsOn shadowPipelineCheck }
-
-def httpCheck = tasks.register('httpCheck', JavaExec) {
-    dependsOn tasks.deliveryTestClasses
-    classpath = sourceSets.deliveryTest.runtimeClasspath
-    mainClass = 'ru.frutik.packguardian.PackHttpCheck'
-    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
-}
-tasks.check { dependsOn httpCheck }
