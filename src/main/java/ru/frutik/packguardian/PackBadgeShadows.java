@@ -52,6 +52,17 @@ final class PackBadgeShadows {
         return points;
     }
 
+    // A composite icon is ambiguous. Never treat its individual parts as interchangeable ranks.
+    static Optional<Set<Integer>> ranks(Collection<String> values) {
+        if (values.isEmpty()) return Optional.empty();
+        Set<Integer> ranks = new HashSet<>();
+        for (String value : values) {
+            int[] glyphs = value.codePoints().filter(PackBadgeShadows::privateUse).limit(2).toArray();
+            if (glyphs.length == 1) ranks.add(glyphs[0]);
+        }
+        return Optional.of(Set.copyOf(ranks));
+    }
+
     static Glyphs read(Path merged, Set<String> fontFiles) throws IOException {
         Map<String, Set<Integer>> fonts = new HashMap<>();
         Set<Integer> privateUse = new HashSet<>();

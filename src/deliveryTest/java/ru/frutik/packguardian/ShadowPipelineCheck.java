@@ -55,6 +55,11 @@ public final class ShadowPipelineCheck {
         var original = Component.text("\uEA29 name");
         var points = PackBadgeShadows.groupPoints(java.util.List.of("&f\uEA29", "&aVIP", "\uEA1C"));
         require(points.equals(Set.of(0xEA29, 0xEA1C)), "only group private-use glyphs");
+        var ranks = PackBadgeShadows.ranks(java.util.List.of("&f\uEA30", "\uEA30", "VIP", "\uEA21\uEA29",
+                new String(Character.toChars(0xF1234)))).orElseThrow();
+        require(ranks.equals(Set.of(0xEA30, 0xF1234)), "local single-glyph ranks only");
+        require(PackBadgeShadows.ranks(java.util.List.of()).isEmpty(), "unconfigured legacy mode");
+        require(PackBadgeShadows.ranks(java.util.List.of("VIP")).orElseThrow().isEmpty(), "text-only config");
         var changed = PackBadgeShadows.apply(original, PackBadgeShadows.EMPTY, Set.of(), points);
         require(ShadowColor.none().equals(changed.children().get(0).shadowColor()), "lobby-only group shadow");
         require(changed.children().get(1).shadowColor() == null, "preserve name shadow");

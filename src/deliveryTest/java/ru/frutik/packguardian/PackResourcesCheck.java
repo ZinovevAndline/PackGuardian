@@ -118,6 +118,16 @@ public final class PackResourcesCheck {
             try (ZipFile zip = new ZipFile(built.file().toFile())) {
                 require(zip.getEntry("assets/andline/font/badge_v1.json") != null, "missing personal font");
                 var atlas = javax.imageio.ImageIO.read(zip.getInputStream(zip.getEntry("assets/andline/textures/font/badge_v1_columns.png")));
+                var plate = javax.imageio.ImageIO.read(zip.getInputStream(zip.getEntry("assets/andline/textures/font/badge_v1_plate.png")));
+                var ink = javax.imageio.ImageIO.read(zip.getInputStream(zip.getEntry("assets/andline/textures/font/badge_v1_ink.png")));
+                for (int i = 0; i < 69; i++) {
+                    int x = i % 16, y = i / 16 * 8;
+                    for (int j = 0; j < 5; j++) for (int row = 0; row < 8; row++) {
+                        boolean reserved = row == 0 || ink.getRGB(x * 5 + j, y + row) != 0
+                                || ink.getRGB(x * 5 + j, y + row - 1) != 0;
+                        if (reserved) require(plate.getRGB(x * 6 + j, y + row) == 0, "letter or highlight overlap");
+                    }
+                }
                 for (int m = 1; m < 256; m++) for (int y = 0; y < 8; y++)
                     require((atlas.getRGB(m % 16, m / 16 * 8 + y) != 0) == ((m & (128 >> y)) != 0), "column mask");
                 for (String name : List.of("assets/andline/textures/direct.txt", "assets/andline/textures/rank.txt",

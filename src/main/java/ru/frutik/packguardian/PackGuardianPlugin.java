@@ -56,6 +56,9 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     private volatile PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.EMPTY;
     private volatile boolean hideBadgeShadow = true;
     private volatile Set<String> shadowFonts = Set.of();
+    private volatile Optional<Set<Integer>> groupCodePoints = Optional.empty();
+    @Override public Optional<Set<Integer>> getGroupCodePoints() { return groupCodePoints; }
+
     private volatile Set<Integer> shadowPoints = Set.of();
     private PackShadowPackets shadowPackets;
     private PrivilegeIntegration privilegeIntegration;
@@ -115,11 +118,12 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         shadowFonts = Set.copyOf(fonts);
         Set<Integer> points = new HashSet<>();
         var groups = getConfig().getConfigurationSection("placeholders.groups");
+        List<String> values = new ArrayList<>();
         if (groups != null) {
-            List<String> values = new ArrayList<>();
             for (String group : groups.getKeys(false)) values.add(groups.getString(group, ""));
-            points.addAll(PackBadgeShadows.groupPoints(values));
         }
+        groupCodePoints = PackBadgeShadows.ranks(values);
+        points.addAll(PackBadgeShadows.groupPoints(values));
         for (String point : getConfig().getStringList("privileges.shadow-codepoints")) {
             try {
                 String value = point.trim();

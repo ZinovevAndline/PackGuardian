@@ -1,5 +1,6 @@
 package ru.frutik.packguardian;
 
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -9,6 +10,8 @@ public interface PackGuardianApi {
                     Set<String> fonts, boolean enabled, boolean complete) {
         public Snapshot { fonts = Set.copyOf(fonts); }
     }
+    /** Local rank glyphs, independent of pack publication. Absent for an unconfigured server. */
+    default Optional<Set<Integer>> getGroupCodePoints() { return Optional.empty(); }
     Snapshot getActivePackSnapshot();
     CompletableFuture<Snapshot> requestSourceCheck();
 }

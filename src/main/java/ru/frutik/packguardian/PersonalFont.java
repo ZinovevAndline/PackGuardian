@@ -36,7 +36,8 @@ final class PersonalFont {
             int[] row = spec.rows[i];
             if (x > width(row)) return 0;
             if (ink(row, x, y)) return 0;
-            return ink(row, x, y - 1) ? 146 : spec.shade[y];
+            // The renderer fills the under-stroke with independently tinted columns.
+            return ink(row, x, y - 1) ? 0 : spec.shade[y];
         });
         atlas(assets, providers, "rim", 0xe300, 1, 1, (i, x, y) -> spec.shade[y]);
         var font = new JsonObject();

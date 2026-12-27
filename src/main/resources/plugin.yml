@@ -1,5 +1,5 @@
 name: PackGuardian
-version: '2.1.3'
+version: '2.1.4'
 main: ru.frutik.packguardian.PackGuardianPlugin
 api-version: '1.21.4'
 author: Frutik

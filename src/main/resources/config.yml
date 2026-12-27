@@ -37,6 +37,8 @@ compatibility:
 placeholders:
   # Group-specific text for %packguardian_privilege% and named placeholders.
   # Example: groups: {media: "\uEA14"} enables %packguardian_media%.
+  # Agent 0.1.83+ reads one private-use glyph per rank here, even without a local ZIP.
+  # Include every rank on this backend. /packguardian reload updates online players.
   groups: {}
   # Used after group overrides, before the LuckPerms prefix.
   meta-key: 'privilege'
