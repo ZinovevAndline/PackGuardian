@@ -1,6 +1,10 @@
 package ru.frutik.packguardian;
 
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.Arrays;
+import javax.imageio.ImageIO;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -77,10 +81,59 @@ public final class PackResourcesCheck {
             }
         }
     }
+    private static void checkCompression(Path root) throws Exception {
+        byte[] random = new byte[32768];
+        new java.util.Random(48).nextBytes(random);
+        var image = new BufferedImage(128, 128, BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++)
+            image.setRGB(x, y, (x * 2 << 24) | (x << 16) | (y << 8) | (x + y));
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", png);
+        byte[] original = png.toByteArray();
+        byte[] bad = original.clone();
+        bad[bad.length - 1] ^= 1;
+        var optimizer = new CompactPng();
+        require(optimizer.optimize(bad) == bad, "invalid CRC must preserve input");
+        String raw = " { \"k\" : [ 1.0e-5 , \"a  b \\\" c \\\\ d\" ] } \n";
+        String min = "{\"k\":[1.0e-5,\"a  b \\\" c \\\\ d\"]}";
+        require(new String(PackZip.compactJson(raw.getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8)
+                .equals(min), "JSON escapes, literals and whitespace");
+        var assets = java.util.Map.of("texture.png", original, "invalid.png", bad, "sound.ogg", random,
+                "empty", new byte[0], "model.json", raw.getBytes(StandardCharsets.UTF_8),
+                "large.dat", new byte[1024 * 1024 + 1]);
+        for (var item : assets.entrySet()) Files.write(root.resolve(item.getKey()), item.getValue());
+        for (boolean optimize : List.of(false, true)) {
+            var path = root.resolve("result-" + optimize + ".zip");
+            try (var out = new PackZip(path, optimize)) {
+                for (String name : assets.keySet()) out.add(name, root.resolve(name));
+            }
+            try (var zip = new ZipFile(path.toFile())) {
+                require(zip.getEntry("sound.ogg").getMethod() == ZipEntry.STORED, "avoid expanding compressed files");
+                for (var item : assets.entrySet()) {
+                    String name = item.getKey();
+                    var entry = zip.getEntry(name);
+                    byte[] data = zip.getInputStream(entry).readAllBytes();
+                    require(entry.getCompressedSize() <= compressedSize(item.getValue()), "ZIP grew for " + name);
+                    if (optimize && name.equals("texture.png")) {
+                        require(data.length < original.length, "PNG did not shrink");
+                        var decoded = ImageIO.read(new ByteArrayInputStream(data));
+                        for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++)
+                            require(image.getRGB(x, y) == decoded.getRGB(x, y), "PNG changed a pixel");
+                    } else if (optimize && name.equals("model.json")) {
+                        require(new String(data, StandardCharsets.UTF_8).equals(min), "compact model");
+                    } else require(Arrays.equals(item.getValue(), data), "changed " + name);
+                }
+            }
+        }
+        require(Files.size(root.resolve("result-true.zip")) < Files.size(root.resolve("result-false.zip")), "no savings");
+        require(Arrays.equals(original, Files.readAllBytes(root.resolve("texture.png"))), "source changed");
+    }
+
     public static void main(String[] args) throws Exception {
         checkShadows();
         Path root = Files.createTempDirectory("pg-resources-check");
         try {
+            checkCompression(root);
             Path base = root.resolve("base");
             write(base.resolve("pack.mcmeta"), "{\"pack\":{\"pack_format\":75,\"description\":\"test\"}}");
             write(base.resolve("assets/minecraft/lang/en_us.json"), "{}");

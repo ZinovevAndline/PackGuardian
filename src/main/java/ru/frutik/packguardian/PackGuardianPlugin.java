@@ -185,6 +185,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                 return false;
             }
             int limitMb = getConfig().getInt("pack.max-uncompressed-mb", 512);
+            boolean optimizeAssets = getConfig().getBoolean("pack.optimize-assets", true);
             int keep = getConfig().getInt("pack.keep-generated-versions", 8);
             builder.execute(() -> {
             try {
@@ -199,7 +200,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     return;
                 }
                 waitingFor = null;
-                String newFingerprint = PackAssembler.fingerprint(inputs);
+                String newFingerprint = optimizeAssets + ":" + PackAssembler.fingerprint(inputs);
                 Pack existing = current;
                 if (!forced && newFingerprint.equals(fingerprint) && snapshot != null
                         && (existing == null || (Files.isRegularFile(existing.path())
@@ -214,8 +215,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     });
                     return;
                 }
-                Optional<PackAssembler.Built> assembled = PackAssembler.build(inputs, generated(), limitMb);
-                if (!newFingerprint.equals(PackAssembler.fingerprint(inputs)))
+                Optional<PackAssembler.Built> assembled = PackAssembler.build(inputs, generated(), limitMb, optimizeAssets);
+                if (!newFingerprint.equals(optimizeAssets + ":" + PackAssembler.fingerprint(inputs)))
                     throw new java.io.IOException("Inputs changed during pack assembly; the active pack was retained");
                 if (assembled.isEmpty()) {
                     // A disappearing mount must not clear a working local pack on a timer.

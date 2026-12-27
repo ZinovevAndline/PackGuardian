@@ -31,6 +31,10 @@ final class PackAssembler {
     }
 
     static Optional<Built> build(List<Path> sources, Path outputDir, int limitMb) throws Exception {
+        return build(sources, outputDir, limitMb, true);
+    }
+
+    static Optional<Built> build(List<Path> sources, Path outputDir, int limitMb, boolean optimizeAssets) throws Exception {
         Files.createDirectories(outputDir);
         Path work = Files.createTempDirectory(outputDir, "work-");
         Path tempZip = Files.createTempFile(outputDir, "pack-building-", ".zip.tmp");
@@ -86,17 +90,8 @@ final class PackAssembler {
             try (Stream<Path> stream = Files.walk(work)) {
                 files = stream.filter(Files::isRegularFile).sorted(Comparator.comparing(p -> work.relativize(p).toString())).toList();
             }
-            try (ZipOutputStream out = new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(tempZip)))) {
-                // The strongest compression level supported by the JDK ZIP encoder.
-                out.setLevel(Deflater.BEST_COMPRESSION);
-                for (Path p : files) {
-                    String name = work.relativize(p).toString().replace('\\', '/');
-                    ZipEntry e = new ZipEntry(name);
-                    e.setTime(0L);
-                    out.putNextEntry(e);
-                    Files.copy(p, out);
-                    out.closeEntry();
-                }
+            try (PackZip out = new PackZip(tempZip, optimizeAssets)) {
+                for (Path file : files) out.add(work.relativize(file).toString().replace('\\', '/'), file);
             }
             String sha1 = sha1(tempZip);
             Path dest = outputDir.resolve(sha1 + ".zip");

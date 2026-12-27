@@ -9,6 +9,9 @@ pack:
   # ModelEngine variants may output resource pack.zip instead; change the path if needed.
   check-for-changes-seconds: 60
   max-uncompressed-mb: 512
+  # Lossless PNG refiltering and JSON whitespace removal in the output ZIP only.
+  # Disable for packs that require byte-identical assets. ZIP compression remains enabled.
+  optimize-assets: true
   # Keep recently generated ZIPs while AndlineAgent uploads them.
   keep-generated-versions: 3
 
