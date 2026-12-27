@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'ru.frutik'
-version = '2.1.2'
+version = '2.1.3'
 
 repositories {
     mavenCentral()
@@ -12,7 +12,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT'
+    compileOnly 'io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT'
     if (project.hasProperty('integrationApiDir')) {
         compileOnly files("${project.property('integrationApiDir')}/luckperms-api.jar",
                           "${project.property('integrationApiDir')}/placeholderapi.jar")
@@ -20,11 +20,11 @@ dependencies {
         compileOnly 'net.luckperms:api:5.5'
         compileOnly 'me.clip:placeholderapi:2.12.3'
     }
-    // Purpur 1.21.11 supplies Netty at runtime. Optionally use its local libraries for offline builds.
+    // Compile against the Leaf 1.21.4 baseline. The running server supplies Netty.
     if (project.hasProperty('nettyDir')) {
-        compileOnly fileTree(dir: project.property('nettyDir'), include: '**/netty-*-4.2.7.Final.jar')
+        compileOnly fileTree(dir: project.property('nettyDir'), include: '**/netty-*-4.*.jar')
     } else {
-        compileOnly 'io.netty:netty-transport:4.2.7.Final'
+        compileOnly 'io.netty:netty-transport:4.1.127.Final'
     }
 }
 

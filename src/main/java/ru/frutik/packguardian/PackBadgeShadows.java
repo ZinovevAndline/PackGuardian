@@ -30,7 +30,7 @@ final class PackBadgeShadows {
             defaultPrivateUse = Set.copyOf(defaultPrivateUse);
         }
         boolean matches(String font, int codePoint, Set<String> explicitFonts, Set<Integer> explicitPoints) {
-            if (explicitFonts.contains(font)) return true;
+            if (font.equals("andline:badge_v1") || explicitFonts.contains(font)) return true;
             if (font.equals(DEFAULT_FONT) && explicitPoints.contains(codePoint)) return true;
             Set<Integer> glyphs = fonts.get(font);
             if (font.equals(DEFAULT_FONT) && !privateUse(codePoint)) return false;
@@ -43,6 +43,13 @@ final class PackBadgeShadows {
     private static boolean privateUse(int cp) {
         return (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0xFFFFD)
                 || (cp >= 0x100000 && cp <= 0x10FFFD);
+    }
+
+    // A mode using the lobby ZIP has no local bitmap definitions to scan.
+    static Set<Integer> groupPoints(Collection<String> values) {
+        Set<Integer> points = new HashSet<>();
+        for (String value : values) value.codePoints().filter(PackBadgeShadows::privateUse).forEach(points::add);
+        return points;
     }
 
     static Glyphs read(Path merged, Set<String> fontFiles) throws IOException {

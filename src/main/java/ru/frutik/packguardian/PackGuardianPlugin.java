@@ -45,13 +45,14 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     private void startCheck(CompletableFuture<Snapshot> check) {
         if (!active || check.isDone()) { check.cancel(false); return; }
         try {
-            if (!rebuild(false, check))
+            if (!rebuild(false, check) && !check.isDone())
                 Bukkit.getScheduler().runTaskLater(this, () -> startCheck(check), 5L);
         } catch (RuntimeException e) { check.completeExceptionally(e); }
     }
     private volatile String fingerprint;
     private volatile Path waitingFor;
     private volatile String assetWarning;
+    private String configWarning;
     private volatile PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.EMPTY;
     private volatile boolean hideBadgeShadow = true;
     private volatile Set<String> shadowFonts = Set.of();
@@ -113,6 +114,12 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         }
         shadowFonts = Set.copyOf(fonts);
         Set<Integer> points = new HashSet<>();
+        var groups = getConfig().getConfigurationSection("placeholders.groups");
+        if (groups != null) {
+            List<String> values = new ArrayList<>();
+            for (String group : groups.getKeys(false)) values.add(groups.getString(group, ""));
+            points.addAll(PackBadgeShadows.groupPoints(values));
+        }
         for (String point : getConfig().getStringList("privileges.shadow-codepoints")) {
             try {
                 String value = point.trim();
@@ -160,8 +167,19 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     private boolean rebuild(boolean forced, CompletableFuture<Snapshot> check) {
         if (!building.compareAndSet(false, true)) return false;
         try {
-            PackCleaner.configure(this);
-            List<Path> inputs = sources();
+            List<Path> inputs;
+            try {
+                PackCleaner.configure(this);
+                inputs = sources();
+                configWarning = null;
+            } catch (IllegalArgumentException | IllegalStateException error) {
+                String warning = "Сборка приостановлена • " + error.getMessage() + " • исправьте config.yml и выполните /packguardian reload";
+                if (!warning.equals(configWarning)) getLogger().warning(warning);
+                configWarning = warning;
+                building.set(false);
+                if (check != null) check.completeExceptionally(error);
+                return false;
+            }
             int limitMb = getConfig().getInt("pack.max-uncompressed-mb", 512);
             int keep = getConfig().getInt("pack.keep-generated-versions", 8);
             builder.execute(() -> {
@@ -293,6 +311,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                 Snapshot ready = snapshot;
                 Path missing = waitingFor;
                 if (missing != null) sender.sendMessage("Ожидание папки или ZIP из pack.sources • " + missing);
+                if (configWarning != null) sender.sendMessage(configWarning);
                 String warning = assetWarning;
                 if (warning != null) sender.sendMessage(warning);
                 sender.sendMessage("PackGuardian • сборка: " + (building.get() ? "в процессе" : "ожидание"));
@@ -315,8 +334,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     privilegeIntegration.reload();
                     initTimers();
                 }
-                rebuild(true, null);
-                sender.sendMessage("Начата проверка ресурсов.");
+                if (rebuild(true, null)) sender.sendMessage("Начата проверка ресурсов.");
+                else if (configWarning != null) sender.sendMessage(configWarning);
             }
             default -> { return false; }
         }

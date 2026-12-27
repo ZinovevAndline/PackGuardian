@@ -20,7 +20,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Applies badge formatting to the final Paper 1.21.11 packets, including messages
+ * Applies badge formatting to the outbound Paper/Leaf packets, including messages
  * sent directly by legacy chat plugins and names sent by TAB.
  */
 final class PackShadowPackets {
@@ -40,7 +40,7 @@ final class PackShadowPackets {
     PackShadowPackets(Logger log, UnaryOperator<Component> transform) throws ReflectiveOperationException {
         this.log = log;
         this.transform = transform;
-        this.access = new Access();
+        this.access = new Access(log);
     }
 
     void attach(Player player) {
@@ -166,16 +166,14 @@ final class PackShadowPackets {
             Object oldBound = access.disguisedBound.invoke(packet), nextBound = bound(oldBound);
             return old == next && oldBound == nextBound ? packet : access.disguisedConstructor.newInstance(next, nextBound);
         }
-        if (chat && type == access.playerChat) {
-            Object stored = access.chatUnsigned.invoke(packet);
+        if (chat && type == access.playerChat && access.playerLayout != null) {
+            PlayerChatLayout layout = access.playerLayout;
+            Object stored = layout.unsigned.invoke(packet);
             Object old = stored instanceof Optional<?> optional ? optional.orElse(null) : stored;
             Object next = component(old);
-            Object oldBound = access.chatBound.invoke(packet), nextBound = bound(oldBound);
+            Object oldBound = layout.bound.invoke(packet), nextBound = bound(oldBound);
             if (old == next && oldBound == nextBound) return packet;
-            Object nextStored = access.optionalChat ? Optional.ofNullable(next) : next;
-            return access.chatConstructor.newInstance(access.chatIndex.invoke(packet), access.chatSender.invoke(packet),
-                    access.chatMessageIndex.invoke(packet), access.chatSignature.invoke(packet), access.chatBody.invoke(packet),
-                    nextStored, access.chatFilter.invoke(packet), nextBound);
+            return layout.copy(packet, next, nextBound);
         }
         if (tab && type == access.tabList) {
             Object header = access.tabHeader.invoke(packet), footer = access.tabFooter.invoke(packet);
@@ -202,7 +200,43 @@ final class PackShadowPackets {
         return packet;
     }
 
-    /** Exact Mojang-mapped members for Purpur 1.21.11, checked before installing a handler. */
+    /**
+     * Leaf 1.21.4 has no globalIndex. Use the actual record constructor so every
+     * signed field, index and filter mask is passed through in its original slot.
+     */
+    static final class PlayerChatLayout {
+        final Method unsigned, bound;
+        private final Method[] getters;
+        private final Constructor<?> constructor;
+
+        PlayerChatLayout(Class<?> packet) throws ReflectiveOperationException {
+            RecordComponent[] fields = packet.getRecordComponents();
+            if (fields == null) throw new NoSuchMethodException("Player chat is not a record");
+            unsigned = packet.getMethod("unsignedContent");
+            bound = packet.getMethod("chatType");
+            getters = new Method[fields.length];
+            Class<?>[] types = new Class<?>[fields.length];
+            for (int i = 0; i < fields.length; i++) {
+                getters[i] = fields[i].getAccessor();
+                types[i] = fields[i].getType();
+            }
+            constructor = packet.getConstructor(types);
+        }
+
+        Object copy(Object packet, Object content, Object chatType) throws ReflectiveOperationException {
+            Object[] args = new Object[getters.length];
+            for (int i = 0; i < getters.length; i++) {
+                Method getter = getters[i];
+                if (getter.equals(unsigned))
+                    args[i] = getter.getReturnType() == Optional.class ? Optional.ofNullable(content) : content;
+                else if (getter.equals(bound)) args[i] = chatType;
+                else args[i] = getter.invoke(packet);
+            }
+            return constructor.newInstance(args);
+        }
+    }
+
+    /** Resolve once per plugin enable, never per player or per packet. */
     private static final class Access {
         final Class<?> system = load(GAME + "ClientboundSystemChatPacket");
         final Class<?> disguised = load(GAME + "ClientboundDisguisedChatPacket");
@@ -228,13 +262,7 @@ final class PackShadowPackets {
         final Method boundName = bound.getMethod("name"), boundTarget = bound.getMethod("targetName"),
                 boundType = bound.getMethod("chatType");
         final Constructor<?> boundConstructor = bound.getConstructor(load("net.minecraft.core.Holder"), nativeText, Optional.class);
-        final Method chatUnsigned = playerChat.getMethod("unsignedContent"), chatBound = playerChat.getMethod("chatType"),
-                chatIndex = playerChat.getMethod("globalIndex"), chatSender = playerChat.getMethod("sender"),
-                chatMessageIndex = playerChat.getMethod("index"), chatSignature = playerChat.getMethod("signature"),
-                chatBody = playerChat.getMethod("body"), chatFilter = playerChat.getMethod("filterMask");
-        final boolean optionalChat = chatUnsigned.getReturnType() == Optional.class;
-        final Constructor<?> chatConstructor = playerChat.getConstructor(int.class, UUID.class, int.class,
-                chatSignature.getReturnType(), chatBody.getReturnType(), chatUnsigned.getReturnType(), chatFilter.getReturnType(), bound);
+        final PlayerChatLayout playerLayout;
         final Method tabHeader = tabList.getMethod("header"), tabFooter = tabList.getMethod("footer");
         final Constructor<?> tabConstructor = tabList.getConstructor(nativeText, nativeText);
         final Method infoActions = playerInfo.getMethod("actions"), infoEntries = playerInfo.getMethod("entries");
@@ -250,7 +278,14 @@ final class PackShadowPackets {
                 entrySession.getReturnType());
         final Method bundleChildren = load("net.minecraft.network.protocol.BundlePacket").getMethod("subPackets");
         final Constructor<?> bundleConstructor = bundle.getConstructor(Iterable.class);
-        Access() throws ReflectiveOperationException {}
+        Access(Logger log) throws ReflectiveOperationException {
+            PlayerChatLayout layout = null;
+            try { layout = new PlayerChatLayout(playerChat); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                log.log(Level.WARNING, "Unknown player chat layout. TAB and system chat remain active.", error);
+            }
+            playerLayout = layout;
+        }
         private static Class<?> load(String name) throws ClassNotFoundException { return Class.forName(name); }
         private static Field field(Class<?> type, String name) throws NoSuchFieldException {
             for (Class<?> current = type; current != null; current = current.getSuperclass()) {

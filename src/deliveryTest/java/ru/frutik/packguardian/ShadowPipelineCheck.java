@@ -44,7 +44,34 @@ public final class ShadowPipelineCheck {
         } finally { channel.finishAndReleaseAll(); }
     }
 
-    public static void main(String[] args) {
+    public record LegacyChat(java.util.UUID sender, int index, Object signature, Object body,
+                             Component unsignedContent, Object filterMask, Object chatType) {}
+    public record ModernChat(int globalIndex, java.util.UUID sender, int index, Object signature, Object body,
+                             Component unsignedContent, Object filterMask, Object chatType) {}
+
+    private static void chatLayouts() throws Exception {
+        var sender = java.util.UUID.randomUUID();
+        Object signature = new Object(), body = new Object(), filter = new Object(), bound = new Object();
+        var original = Component.text("\uEA29 name");
+        var points = PackBadgeShadows.groupPoints(java.util.List.of("&f\uEA29", "&aVIP", "\uEA1C"));
+        require(points.equals(Set.of(0xEA29, 0xEA1C)), "only group private-use glyphs");
+        var changed = PackBadgeShadows.apply(original, PackBadgeShadows.EMPTY, Set.of(), points);
+        require(ShadowColor.none().equals(changed.children().get(0).shadowColor()), "lobby-only group shadow");
+        require(changed.children().get(1).shadowColor() == null, "preserve name shadow");
+        var personal = PackBadgeShadows.apply(Component.text("\uE100").font(net.kyori.adventure.key.Key.key("andline:badge_v1")),
+                PackBadgeShadows.EMPTY, Set.of());
+        require(ShadowColor.none().equals(personal.children().getFirst().shadowColor()), "lobby-only personal shadow");
+        var legacy = new LegacyChat(sender, 9, signature, body, original, filter, null);
+        var modern = new ModernChat(42, sender, 9, signature, body, original, filter, null);
+        require(new PackShadowPackets.PlayerChatLayout(LegacyChat.class).copy(legacy, changed, bound)
+                .equals(new LegacyChat(sender, 9, signature, body, changed, filter, bound)), "chat without global index");
+        require(new PackShadowPackets.PlayerChatLayout(ModernChat.class).copy(modern, changed, bound)
+                .equals(new ModernChat(42, sender, 9, signature, body, changed, filter, bound)), "preserve global index");
+        System.out.println("PASS player chat layouts, signed fields and lobby-only badges");
+    }
+
+    public static void main(String[] args) throws Exception {
+        chatLayouts();
         check(true);
         check(false);
         check(true);

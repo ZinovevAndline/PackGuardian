@@ -10,13 +10,16 @@ import java.util.stream.Stream;
 
 /** Declares the supported pack formats and copies version-specific overlays. */
 final class PackFormats {
+    static final int MIN_FORMAT = 46; // 1.21.4, first client with shadow_color
+    static final int MODERN = 65;
     record Settings(Path versions, boolean enabled, int min, int max) {
         Settings {
             versions = versions.toAbsolutePath().normalize();
-            if (min < 65 || max < min) throw new IllegalArgumentException("Invalid compatibility format range");
+            if (enabled && (min < MIN_FORMAT || max < min))
+                throw new IllegalArgumentException("compatibility: expected 46 <= min-format <= max-format, got " + min + ".." + max);
         }
     }
-    private static volatile Settings settings = new Settings(Path.of("versions"), true, 75, Integer.MAX_VALUE);
+    private static volatile Settings settings = new Settings(Path.of("versions"), true, MIN_FORMAT, Integer.MAX_VALUE);
     private static final Pattern RANGE = Pattern.compile("([0-9]+)-([0-9]+)");
 
     static void configure(Path root, boolean enabled, int min, int max) {
@@ -51,7 +54,7 @@ final class PackFormats {
                     min = Integer.parseInt(match.group(1));
                     max = Integer.parseInt(match.group(2));
                 } catch (NumberFormatException e) { throw new IOException("Invalid version range: " + name, e); }
-                if (min < 65 || max < min) throw new IOException("Invalid version range: " + name);
+                if (min < MIN_FORMAT || max < min) throw new IOException("Invalid version range: " + name);
                 result.add(new Overlay(source, "pg_overlay_" + min + "_" + max, min, max));
             }
         }
@@ -71,21 +74,24 @@ final class PackFormats {
             root = JsonParser.parseString(Files.readString(metadata, StandardCharsets.UTF_8)).getAsJsonObject();
             JsonObject pack = root.getAsJsonObject("pack");
             if (pack == null) throw new IllegalStateException("missing pack");
-            pack.remove("pack_format");
-            pack.remove("supported_formats");
+            if (cfg.min < MODERN) {
+                pack.addProperty("pack_format", cfg.min);
+                pack.add("supported_formats", number(cfg.min, cfg.max));
+            } else {
+                pack.remove("pack_format");
+                pack.remove("supported_formats");
+            }
             pack.add("min_format", number(cfg.min, 0));
             // A single integer includes every minor version of that major format.
             pack.addProperty("max_format", cfg.max);
             List<Overlay> overlays = overlays(cfg);
-            if (!overlays.isEmpty()) {
-                JsonObject section;
-                if (root.has("overlays")) section = root.getAsJsonObject("overlays");
-                else { section = new JsonObject(); root.add("overlays", section); }
-                JsonArray list;
-                if (section.has("entries")) list = section.getAsJsonArray("entries");
-                else { list = new JsonArray(); section.add("entries", list); }
+            if (!overlays.isEmpty() || root.has("overlays")) {
+                JsonObject section = root.has("overlays") ? root.getAsJsonObject("overlays") : new JsonObject();
+                root.add("overlays", section);
+                JsonArray list = section.has("entries") ? section.getAsJsonArray("entries") : new JsonArray();
+                section.add("entries", list);
                 Set<String> used = new HashSet<>();
-                normalizeOverlays(list, used);
+                normalizeOverlays(list, used, cfg.min < MODERN ? MIN_FORMAT : MODERN);
                 for (Overlay overlay : overlays) {
                     if (!used.add(overlay.directory) || Files.exists(merged.resolve(overlay.directory)))
                         throw new IOException("Overlay directory already exists: " + overlay.directory);
@@ -98,10 +104,7 @@ final class PackFormats {
                     item.addProperty("max_format", overlay.max);
                     list.add(item);
                 }
-            }
-            else if (root.has("overlays")) {
-                JsonObject section = root.getAsJsonObject("overlays");
-                if (section.has("entries")) normalizeOverlays(section.getAsJsonArray("entries"), new HashSet<>());
+                writeOverlayRanges(list);
             }
             Files.writeString(metadata, new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(root) + "\n",
                     StandardCharsets.UTF_8);
@@ -110,9 +113,23 @@ final class PackFormats {
         }
     }
 
-    // The output only targets formats >= 65. Convert legacy overlay ranges as well
-    // as the root metadata so Minecraft does not reject the combined pack.
-    private static void normalizeOverlays(JsonArray list, Set<String> used) throws IOException {
+    private static int major(JsonElement format) {
+        return format.isJsonArray() ? format.getAsJsonArray().get(0).getAsInt() : format.getAsInt();
+    }
+
+    // The legacy "formats" field is required on every entry if any overlay supports <65.
+    private static void writeOverlayRanges(JsonArray list) {
+        boolean legacy = false;
+        for (JsonElement entry : list)
+            if (major(entry.getAsJsonObject().get("min_format")) < MODERN) legacy = true;
+        for (JsonElement entry : list) {
+            JsonObject item = entry.getAsJsonObject();
+            if (legacy) item.add("formats", number(major(item.get("min_format")), major(item.get("max_format"))));
+            else item.remove("formats");
+        }
+    }
+
+    private static void normalizeOverlays(JsonArray list, Set<String> used, int floor) throws IOException {
         Iterator<JsonElement> iterator = list.iterator();
         while (iterator.hasNext()) {
             JsonElement element = iterator.next();
@@ -132,13 +149,8 @@ final class PackFormats {
                 } else throw new IOException("Invalid legacy overlay range");
                 item.add("min_format", min.deepCopy()); item.add("max_format", max.deepCopy());
             }
-            JsonElement max = item.get("max_format");
-            int major = max.isJsonArray() ? max.getAsJsonArray().get(0).getAsInt() : max.getAsInt();
-            if (major < 65) { iterator.remove(); continue; }
-            JsonElement min = item.get("min_format");
-            int minMajor = min.isJsonArray() ? min.getAsJsonArray().get(0).getAsInt() : min.getAsInt();
-            if (minMajor < 65) item.add("min_format", number(65, 0));
-            item.remove("formats");
+            if (major(item.get("max_format")) < floor) { iterator.remove(); continue; }
+            if (major(item.get("min_format")) < floor) item.add("min_format", number(floor, 0));
         }
     }
 

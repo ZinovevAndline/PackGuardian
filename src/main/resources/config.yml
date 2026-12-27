@@ -1,4 +1,4 @@
-# PackGuardian by Frutik | Paper/Purpur 1.21.11+ (Java 21)
+# PackGuardian by Frutik | Leaf/Paper/Purpur 1.21.4+ (Java 21)
 # Paths are relative to the plugins/ directory. You can use ZIP files or folders.
 # Sources merge from TOP to BOTTOM: later files overwrite earlier conflicting files.
 # pack.mcmeta is taken from the FIRST source containing it so the base pack controls compatibility.
@@ -27,7 +27,8 @@ branding:
 # Declare the supported Java resource-pack formats in the combined pack.
 compatibility:
   enabled: true
-  min-format: 75
+  # 46 = Minecraft 1.21.4, first client with per-component shadow_color.
+  min-format: 46
   # 97 = Minecraft 26.3. The maximum integer also covers future formats in metadata.
   # New versions may require updated assets in versions/ overlays.
   max-format: 2147483647

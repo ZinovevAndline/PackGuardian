@@ -13,7 +13,7 @@ final class PackBranding {
             return new Settings(Path.of("."), true, "pack.png", "Ресурспак сервера", 75, true);
         }
         Settings {
-            if (format < 65 || format > 9999) throw new IllegalArgumentException("branding.resource-pack-format must be >= 65 (Minecraft 1.21.9+) ");
+            if (enabled && (format < PackFormats.MIN_FORMAT || format > 9999)) throw new IllegalArgumentException("branding.resource-pack-format must be 46..9999");
             folder = folder.toAbsolutePath().normalize();
         }
         Path icon() throws IOException {
@@ -51,7 +51,7 @@ final class PackBranding {
         String description = renderDescription(cfg.description);
         if (!Files.isRegularFile(mcmeta)) {
             if (!cfg.createMissing) return;
-            Files.writeString(mcmeta, "{\n  \"pack\": {\n    \"min_format\": [" + cfg.format + ", 0],\n    \"max_format\": [" + cfg.format + ", 0],\n    \"description\": " + description + "\n  }\n}\n", StandardCharsets.UTF_8);
+            Files.writeString(mcmeta, updateMetadata("{\"pack\":{}}", cfg.format, description), StandardCharsets.UTF_8);
             return;
         }
         String original = Files.readString(mcmeta, StandardCharsets.UTF_8);
@@ -79,8 +79,13 @@ final class PackBranding {
         String packValue = root.get("pack");
         if (packValue == null) throw new IOException("Invalid pack.mcmeta: missing pack object");
         LinkedHashMap<String, String> pack = readObject(packValue);
-        pack.remove("supported_formats"); // Not allowed for 1.21.9+ pack formats.
-        pack.remove("pack_format"); // 1.21.9+ uses min_format/max_format.
+        if (format < PackFormats.MODERN) {
+            pack.put("pack_format", Integer.toString(format));
+            pack.put("supported_formats", "[" + format + ", " + format + "]");
+        } else {
+            pack.remove("supported_formats");
+            pack.remove("pack_format");
+        }
         pack.put("min_format", "[" + format + ", 0]");
         pack.put("max_format", "[" + format + ", 0]");
         pack.put("description", descriptionJson);
