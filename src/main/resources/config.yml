@@ -3,6 +3,7 @@
 # Sources merge from TOP to BOTTOM: later files overwrite earlier conflicting files.
 # pack.mcmeta is taken from the FIRST source containing it so the base pack controls compatibility.
 pack:
+  # For lobby-only resources use sources: [] and disable local sounds, items and privileges.
   sources:
     - 'ModelEngine/resource pack'
   # ModelEngine variants may output resource pack.zip instead; change the path if needed.

@@ -51,6 +51,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
     }
     private volatile String fingerprint;
     private volatile Path waitingFor;
+    private volatile String assetWarning;
     private volatile PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.EMPTY;
     private volatile boolean hideBadgeShadow = true;
     private volatile Set<String> shadowFonts = Set.of();
@@ -149,10 +150,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             Path src = Path.of(relative);
             Path resolved = (src.isAbsolute() ? src : base.resolve(src)).normalize();
             // Both ModelEngine folder and .zip layouts are used in the wild.
-            if (!Files.exists(resolved) && relative.replace('\\', '/').equalsIgnoreCase("ModelEngine/resource pack")) {
-                Path alternative = base.resolve("ModelEngine/resource pack.zip").normalize();
-                if (Files.exists(alternative)) resolved = alternative;
-            }
+            if (relative.replace('\\', '/').equalsIgnoreCase("ModelEngine/resource pack"))
+                resolved = PackAssembler.modelSource(resolved);
             result.add(resolved);
         }
         return List.copyOf(result);
@@ -172,6 +171,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     if (!missingInput.equals(waitingFor))
                         getLogger().warning("Waiting for pack source (directory or ZIP): " + missingInput);
                     waitingFor = missingInput;
+                    assetWarning = null;
                     if (check != null) check.completeExceptionally(new NoSuchFileException(missingInput.toString()));
                     building.set(false);
                     return;
@@ -179,9 +179,10 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                 waitingFor = null;
                 String newFingerprint = PackAssembler.fingerprint(inputs);
                 Pack existing = current;
-                if (!forced && newFingerprint.equals(fingerprint) && snapshot != null && existing != null
-                        && Files.isRegularFile(existing.path())
-                        && (check == null || PackAssembler.sha1(existing.path()).equals(existing.hash()))) {
+                if (!forced && newFingerprint.equals(fingerprint) && snapshot != null
+                        && (existing == null || (Files.isRegularFile(existing.path())
+                        && (check == null || PackAssembler.sha1(existing.path()).equals(existing.hash()))))) {
+                    assetWarning = null;
                     Bukkit.getScheduler().runTask(this, () -> {
                         try {
                             if (check != null) {
@@ -191,9 +192,30 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     });
                     return;
                 }
-                PackAssembler.Built result = PackAssembler.build(inputs, generated(), limitMb);
+                Optional<PackAssembler.Built> assembled = PackAssembler.build(inputs, generated(), limitMb);
                 if (!newFingerprint.equals(PackAssembler.fingerprint(inputs)))
                     throw new java.io.IOException("Inputs changed during pack assembly; the active pack was retained");
+                if (assembled.isEmpty()) {
+                    // A disappearing mount must not clear a working local pack on a timer.
+                    if (existing != null && !forced) throw new PackAssembler.NoAssets();
+                    Bukkit.getScheduler().runTask(this, () -> {
+                        try {
+                            if (!active) { if (check != null) check.cancel(false); return; }
+                            assetWarning = null;
+                            fingerprint = newFingerprint;
+                            current = null;
+                            badgeGlyphs = PackBadgeShadows.EMPTY;
+                            if (snapshot == null || !snapshot.sha1().isEmpty()) {
+                                // A complete, disabled glyph source with no publishable SHA-1.
+                                publish(new Snapshot(1, bootId, ++revision, "", 0, Set.of(), false, true));
+                                getLogger().info("Только общий пак. Локальных ресурсов нет.");
+                            }
+                            if (check != null) check.complete(snapshot);
+                        } finally { building.set(false); }
+                    });
+                    return;
+                }
+                PackAssembler.Built result = assembled.get();
                 if (!result.missing().isEmpty())
                     throw new java.io.IOException("Pack sources unavailable; the active pack was retained: " + result.missing());
                 Pack pack = new Pack(result.file(), result.sha1(), result.size(), result.files());
@@ -202,17 +224,14 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     try {
                     if (!active) { if (check != null) check.cancel(false); return; }
                     boolean changed = current == null || !current.hash().equals(pack.hash());
+                    assetWarning = null;
                     current = pack;
                     badgeGlyphs = result.badgeGlyphs();
                     fingerprint = newFingerprint;
-                    boolean complete = result.missing().isEmpty();
-                    boolean publish = changed || snapshot == null || !snapshot.fonts().equals(result.fonts())
-                            || snapshot.enabled() != result.privilegesEnabled() || snapshot.complete() != complete;
-                    if (publish) {
-                        snapshot = new Snapshot(1, bootId, ++revision, pack.hash(), pack.bytes(),
-                                result.fonts(), result.privilegesEnabled(), complete);
-                        try { Bukkit.getPluginManager().callEvent(new PackGuardianPackReadyEvent(snapshot)); }
-                        catch (RuntimeException e) { getLogger().log(Level.WARNING, "Pack listener failed", e); }
+                    if (changed || snapshot == null || !snapshot.fonts().equals(result.fonts())
+                            || snapshot.enabled() != result.privilegesEnabled()) {
+                        publish(new Snapshot(1, bootId, ++revision, pack.hash(), pack.bytes(),
+                                result.fonts(), result.privilegesEnabled(), true));
                     }
                     if (check != null) check.complete(snapshot);
                     // Pruning must not remove the previously active ZIP before publication.
@@ -222,6 +241,12 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     }
                     } finally { building.set(false); }
                 });
+            } catch (PackAssembler.NoAssets e) {
+                String warning = e.getMessage() + " Источники • " + inputs;
+                if (!warning.equals(assetWarning)) getLogger().warning(warning);
+                assetWarning = warning;
+                if (check != null) check.completeExceptionally(e);
+                building.set(false);
             } catch (Exception e) {
                 getLogger().log(Level.SEVERE, "Pack build failed; active pack retained: " + e.getMessage(), e);
                 if (check != null) check.completeExceptionally(e);
@@ -230,6 +255,12 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             });
         } catch (RuntimeException e) { building.set(false); throw e; }
         return true;
+    }
+
+    private void publish(Snapshot ready) {
+        snapshot = ready;
+        try { Bukkit.getPluginManager().callEvent(new PackGuardianPackReadyEvent(ready)); }
+        catch (RuntimeException e) { getLogger().log(Level.WARNING, "Pack listener failed", e); }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -262,8 +293,11 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                 Snapshot ready = snapshot;
                 Path missing = waitingFor;
                 if (missing != null) sender.sendMessage("Ожидание папки или ZIP из pack.sources • " + missing);
+                String warning = assetWarning;
+                if (warning != null) sender.sendMessage(warning);
                 sender.sendMessage("PackGuardian • сборка: " + (building.get() ? "в процессе" : "ожидание"));
                 sender.sendMessage(ready == null ? "Нет готового архива" :
+                        ready.sha1().isEmpty() ? "Только общий пак • локальный ZIP не создаётся" :
                         "SHA-1: " + ready.sha1() + " • " + ready.size() + " байт • complete=" + ready.complete());
                 if (shadowPackets != null) sender.sendMessage("TAB • подключений: " + shadowPackets.attachedCount()
                         + ", обработано: " + shadowPackets.changedTabPackets() + "/" + shadowPackets.tabPackets());
@@ -282,7 +316,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                     initTimers();
                 }
                 rebuild(true, null);
-                sender.sendMessage("Начата сборка ZIP.");
+                sender.sendMessage("Начата проверка ресурсов.");
             }
             default -> { return false; }
         }

@@ -105,12 +105,16 @@ public final class PackResourcesCheck {
             Files.createDirectories(models.getParent());
             Files.copy(zipFile, models);
             require(PackAssembler.unavailableSource(sources) == null, "model archive is now ready");
+            Path folderInput = Files.createDirectories(models.resolveSibling("resource pack"));
+            require(models.equals(PackAssembler.modelSource(folderInput)), "prefer ZIP to empty model folder");
+            Files.createDirectories(folderInput.resolve("assets"));
+            require(folderInput.equals(PackAssembler.modelSource(folderInput)), "prefer model folder with assets");
             Files.delete(models);
-            Files.createDirectory(models.resolveSibling("resource pack"));
+
             require(PackAssembler.unavailableSource(List.of(models.resolveSibling("resource pack"))) == null, "model directory");
             require(PackAssembler.unavailableSource(List.of()) == null, "only extra packs configured");
             String before = PackAssembler.fingerprint(List.of(base));
-            var built = PackAssembler.build(List.of(base), root.resolve("generated"), 32);
+            var built = PackAssembler.build(List.of(base), root.resolve("generated"), 32).orElseThrow();
             try (ZipFile zip = new ZipFile(built.file().toFile())) {
                 require(zip.getEntry("assets/andline/font/badge_v1.json") != null, "missing personal font");
                 var atlas = javax.imageio.ImageIO.read(zip.getInputStream(zip.getEntry("assets/andline/textures/font/badge_v1_columns.png")));
@@ -128,17 +132,35 @@ public final class PackResourcesCheck {
             require(!before.equals(PackAssembler.fingerprint(List.of(base))), "same-size replacement must trigger rebuild");
             write(direct, repeated);
             Files.writeString(built.file(), "corrupted");
-            var repaired = PackAssembler.build(List.of(base), root.resolve("generated"), 32);
+            var repaired = PackAssembler.build(List.of(base), root.resolve("generated"), 32).orElseThrow();
             require(PackAssembler.sha1(repaired.file()).equals(repaired.sha1()), "corrupt cached ZIP must be repaired");
             require(repaired.privilegesEnabled(), "privileges enabled in snapshot");
             write(direct, repeated + "changed");
             require(!before.equals(PackAssembler.fingerprint(List.of(base))), "changes must trigger rebuild");
             PackPrivileges.configure(root, false);
-            var disabled = PackAssembler.build(List.of(base), root.resolve("disabled"), 32);
+            var disabled = PackAssembler.build(List.of(base), root.resolve("disabled"), 32).orElseThrow();
             try (ZipFile zip = new ZipFile(disabled.file().toFile())) {
                 require(zip.getEntry("assets/andline/textures/direct.txt") == null, "disabled privileges included");
             }
             require(!disabled.privilegesEnabled(), "privileges disabled in snapshot");
+            Path lobbyOnly = root.resolve("lobby-only");
+            require(PackAssembler.build(List.of(), lobbyOnly, 32).isEmpty(), "no local sources");
+            try (var generated = Files.list(lobbyOnly)) {
+                require(generated.findAny().isEmpty(), "no ZIP or temporary files on lobby-only mode");
+            }
+            PackAssembler.configure(root, true, "pack.png", "test", 75, true);
+            require(PackAssembler.build(List.of(), lobbyOnly, 32).isEmpty(), "branding alone is not a pack");
+            for (Path invalid : List.of(folderInput, zipFile)) {
+                try {
+                    PackAssembler.build(List.of(invalid), lobbyOnly, 32);
+                    throw new AssertionError("configured empty or wrapped input accepted");
+                } catch (PackAssembler.NoAssets expected) { /* wait for input */ }
+            }
+            write(folderInput.resolve("assets/test/lang/en_us.json"), "{}");
+            require(PackAssembler.build(List.of(folderInput), lobbyOnly, 32).isPresent(), "models appeared");
+            PackPrivileges.configure(root, true);
+            require(PackAssembler.build(List.of(), lobbyOnly, 32).isPresent(), "local privileges without base source");
+            System.out.println("PASS lobby-only, missing assets, model ZIP fallback and recovery");
             System.out.println("PASS maximum ZIP compression, privileges folder/ZIP discovery, changes and disable");
         } finally {
             try (var paths = Files.walk(root)) {

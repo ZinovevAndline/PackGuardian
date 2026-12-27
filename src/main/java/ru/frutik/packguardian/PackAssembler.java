@@ -21,7 +21,16 @@ final class PackAssembler {
         settings = new PackBranding.Settings(folder, enabled, icon, description, format, createMissing);
     }
 
-    static Built build(List<Path> sources, Path outputDir, int limitMb) throws Exception {
+    static final class NoAssets extends IOException {
+        NoAssets() { super("Нет файлов в assets/ в корне пака. Проверьте pack.sources и структуру ZIP."); }
+    }
+
+    static Path modelSource(Path directory) {
+        Path zip = directory.resolveSibling(directory.getFileName() + ".zip");
+        return !Files.isDirectory(directory.resolve("assets")) && Files.isRegularFile(zip) ? zip : directory;
+    }
+
+    static Optional<Built> build(List<Path> sources, Path outputDir, int limitMb) throws Exception {
         Files.createDirectories(outputDir);
         Path work = Files.createTempDirectory(outputDir, "work-");
         Path tempZip = Files.createTempFile(outputDir, "pack-building-", ".zip.tmp");
@@ -60,14 +69,16 @@ final class PackAssembler {
             PackSounds.apply(work, max, total, entries);
             PackItems.apply(work, max, total, entries);
             Set<String> privilegeFonts = PackPrivileges.apply(work, max, total, entries);
+            // The common lobby pack is already on the client. Never create an archive
+            // just for branding / the generated personal font on a mode without assets.
+            if (!Files.isDirectory(work.resolve("assets"))) {
+                if (sources.isEmpty()) return Optional.empty();
+                throw new NoAssets();
+            }
             PackBranding.apply(work, settings);
             PackFormats.apply(work, max, total, entries);
             if (!Files.isRegularFile(work.resolve(META))) {
                 throw new IOException("No pack.mcmeta found. Add a valid pack ZIP (e.g. Nexo/pack/pack.zip) or an unpacked pack folder to pack.sources.");
-            }
-            // Prevent silently serving an empty header-only pack.
-            if (!Files.isDirectory(work.resolve("assets"))) {
-                throw new IOException("No assets/ directory in merged pack. Check pack.sources.");
             }
             PersonalFont.install(work);
             PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.read(work, privilegeFonts);
@@ -95,8 +106,8 @@ final class PackAssembler {
                     Files.move(tempZip, dest, StandardCopyOption.REPLACE_EXISTING);
                 }
             }
-            return new Built(dest, sha1, Files.size(dest), List.copyOf(missing), files.size(), badgeGlyphs,
-                    Set.copyOf(privilegeFonts), PackPrivileges.enabled());
+            return Optional.of(new Built(dest, sha1, Files.size(dest), List.copyOf(missing), files.size(), badgeGlyphs,
+                    Set.copyOf(privilegeFonts), PackPrivileges.enabled()));
         } finally {
             Files.deleteIfExists(tempZip);
             deleteTree(work);
