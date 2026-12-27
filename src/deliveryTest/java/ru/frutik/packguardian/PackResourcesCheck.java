@@ -99,6 +99,16 @@ public final class PackResourcesCheck {
             PackItems.configure(root, false, List.of());
             PackPrivileges.configure(root, true);
             PackPrivileges.prepareFolder();
+            Path models = root.resolve("ModelEngine/resource pack.zip");
+            var sources = List.of(base, models);
+            require(models.equals(PackAssembler.unavailableSource(sources)), "wait for missing model archive");
+            Files.createDirectories(models.getParent());
+            Files.copy(zipFile, models);
+            require(PackAssembler.unavailableSource(sources) == null, "model archive is now ready");
+            Files.delete(models);
+            Files.createDirectory(models.resolveSibling("resource pack"));
+            require(PackAssembler.unavailableSource(List.of(models.resolveSibling("resource pack"))) == null, "model directory");
+            require(PackAssembler.unavailableSource(List.of()) == null, "only extra packs configured");
             String before = PackAssembler.fingerprint(List.of(base));
             var built = PackAssembler.build(List.of(base), root.resolve("generated"), 32);
             try (ZipFile zip = new ZipFile(built.file().toFile())) {

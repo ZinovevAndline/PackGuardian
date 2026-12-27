@@ -131,6 +131,17 @@ final class PackAssembler {
         }
     }
 
+    // A configured input can appear after startup (e.g. ModelEngine exports its ZIP asynchronously).
+    // Do not publish a partial archive or trigger PNG removal while it is missing.
+    static Path unavailableSource(List<Path> sources) {
+        for (Path input : sources) {
+            if (Files.isDirectory(input)) continue;
+            if (Files.isRegularFile(input) && input.toString().toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
+            return input;
+        }
+        return null;
+    }
+
     static String fingerprint(List<Path> sources) throws IOException {
         StringBuilder s = new StringBuilder();
         for (Path p : sources) {

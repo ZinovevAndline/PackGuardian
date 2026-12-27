@@ -50,6 +50,7 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         } catch (RuntimeException e) { check.completeExceptionally(e); }
     }
     private volatile String fingerprint;
+    private volatile Path waitingFor;
     private volatile PackBadgeShadows.Glyphs badgeGlyphs = PackBadgeShadows.EMPTY;
     private volatile boolean hideBadgeShadow = true;
     private volatile Set<String> shadowFonts = Set.of();
@@ -166,6 +167,16 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
             int keep = getConfig().getInt("pack.keep-generated-versions", 8);
             builder.execute(() -> {
             try {
+                Path missingInput = PackAssembler.unavailableSource(inputs);
+                if (missingInput != null) {
+                    if (!missingInput.equals(waitingFor))
+                        getLogger().warning("Waiting for pack source (directory or ZIP): " + missingInput);
+                    waitingFor = missingInput;
+                    if (check != null) check.completeExceptionally(new NoSuchFileException(missingInput.toString()));
+                    building.set(false);
+                    return;
+                }
+                waitingFor = null;
                 String newFingerprint = PackAssembler.fingerprint(inputs);
                 Pack existing = current;
                 if (!forced && newFingerprint.equals(fingerprint) && snapshot != null && existing != null
@@ -183,10 +194,10 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
                 PackAssembler.Built result = PackAssembler.build(inputs, generated(), limitMb);
                 if (!newFingerprint.equals(PackAssembler.fingerprint(inputs)))
                     throw new java.io.IOException("Inputs changed during pack assembly; the active pack was retained");
-                if (!result.missing().isEmpty() && existing != null)
+                if (!result.missing().isEmpty())
                     throw new java.io.IOException("Pack sources unavailable; the active pack was retained: " + result.missing());
                 Pack pack = new Pack(result.file(), result.sha1(), result.size(), result.files());
-                for (String missing : result.missing()) getLogger().warning("Source not found: " + missing);
+
                 Bukkit.getScheduler().runTask(this, () -> {
                     try {
                     if (!active) { if (check != null) check.cancel(false); return; }
@@ -249,6 +260,8 @@ public final class PackGuardianPlugin extends JavaPlugin implements PackGuardian
         switch (action) {
             case "status" -> {
                 Snapshot ready = snapshot;
+                Path missing = waitingFor;
+                if (missing != null) sender.sendMessage("Ожидание папки или ZIP из pack.sources • " + missing);
                 sender.sendMessage("PackGuardian • сборка: " + (building.get() ? "в процессе" : "ожидание"));
                 sender.sendMessage(ready == null ? "Нет готового архива" :
                         "SHA-1: " + ready.sha1() + " • " + ready.size() + " байт • complete=" + ready.complete());
